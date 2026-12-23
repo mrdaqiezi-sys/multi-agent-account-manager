@@ -196,6 +196,7 @@ import type {
   UpdateCheckResult,
   UpdateProgressEvent,
 } from "./types";
+import { GROUP_MODE_LABELS, recommendGroupMode } from "./group_mode_auto";
 
 type BatchCookieItemDraft = {
   alias: string;
@@ -3912,6 +3913,31 @@ const groupAttachedFiles: Record<string, DirectDraftAttachment[]> = {};
 const groupTargets: Record<string, AccountKey[]> = {};
 const groupAutoChannels: Record<string, string[]> = {};
 const groupSelectedTemplateIds: Record<string, string> = {};
+// 群聊模式自动选择：默认开启；手动点模式按钮 = 手动覆盖（暂停自动），点「自动」恢复。
+const GROUP_MODE_AUTO_KEY = "maam.groupModeAuto.v1";
+const groupModeAutoOff: Record<string, boolean> = (() => {
+  try {
+    const raw = localStorage.getItem(GROUP_MODE_AUTO_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch { return {}; }
+})();
+function isGroupModeAutoOn(gid: string): boolean { return !groupModeAutoOff[gid]; }
+function setGroupModeAuto(gid: string, on: boolean): void {
+  if (on) delete groupModeAutoOff[gid]; else groupModeAutoOff[gid] = true;
+  try { localStorage.setItem(GROUP_MODE_AUTO_KEY, JSON.stringify(groupModeAutoOff)); } catch {}
+}
+function groupModeAutoBannerText(gid: string, current: GroupWorkflowMode, draft: string, memberCount: number): string {
+  const rec = recommendGroupMode(draft, memberCount);
+  const cur = GROUP_MODE_LABELS[current];
+  const recLabel = GROUP_MODE_LABELS[rec.mode];
+  if (!isGroupModeAutoOn(gid)) {
+    return `手动模式：当前「${cur}」（已手动覆盖，自动推荐为「${recLabel}」— ${rec.reason}；点「自动」恢复自动选择）`;
+  }
+  return rec.mode === current
+    ? `自动模式：当前「${cur}」· 推荐「${recLabel}」— ${rec.reason}`
+    : `自动模式：当前「${cur}」· 发送时将自动切换为「${recLabel}」— ${rec.reason}（点模式按钮可手动覆盖）`;
+}
 let groupTaskFilter: "all" | GroupTaskCardStatus = "all";
 let drawerTaskFormOpen = false;
 let drawerTaskTitleDraft = "";
@@ -17808,9 +17834,11 @@ function hasActiveGroupRelay(group: GroupChatRecord): boolean {
 }
 
 function renderGroupStopButtonHtml(group: GroupChatRecord, inline = false): string {
-  if (!hasActiveGroupRelay(group)) return "";
+  const active = hasActiveGroupRelay(group);
+  if (inline && !active) return "";
   const stopping = groupStoppingId === group.id;
-  return `<button ${inline ? 'data-stop-group-relay="1"' : 'id="group-stop-relay-btn"'} class="wx-toolbar-chip danger" type="button" title="${tHtml("立即中止当前群聊所有进行中与排队接力")}" ${stopping ? "disabled" : ""}>${stopping ? tHtml("停止中...") : tHtml("停止")}</button>`;
+  const label = stopping ? tHtml("停止中...") : tHtml("停止生成");
+  return `<button ${inline ? 'data-stop-group-relay="1"' : 'id="group-stop-relay-btn"'} class="wx-toolbar-chip ${active ? "danger" : ""}" type="button" title="${tHtml(active ? "立即中止当前群聊所有进行中与排队接力" : "当前没有正在生成的回复")}" ${stopping || !active ? "disabled" : ""}>${label}</button>`;
 }
 
 function renderGroupTaskSummaryBarHtml(state: ManagerSnapshot, group: GroupChatRecord): string {
@@ -18393,6 +18421,10 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
     maxRelayHops,
     selectedAutoChannels
   );
+  const modeAutoOn = isGroupModeAutoOn(activeGroup.id);
+  const modeAutoBannerHtml = `<div id="group-mode-auto-banner" class="group-mode-auto-banner ${modeAutoOn ? "on" : "manual"}" role="status">${escapeHtml(groupModeAutoBannerText(activeGroup.id, workflowMode, draftVal, activeGroup.members.length))}</div>`;
+  const modeAutoChipHtml = `<button class="wx-toolbar-chip ${modeAutoOn ? "active" : ""}" data-toggle-mode-auto="1" type="button" aria-pressed="${modeAutoOn}" title="${tHtml("开启后按任务类型自动推荐/切换并行·评审·接力·指挥官；手动点模式按钮即覆盖")}">${tHtml("自动选模式")}${modeAutoOn ? " ✓" : ""}</button>`;
+  const atAllChipHtml = `<button class="wx-toolbar-chip" data-mention-all="1" type="button" title="${tHtml("在输入框插入 @全体成员，向全部有效成员发送")}">@${tHtml("全体成员")}</button>`;
   const knowledgeCount =
     (activeGroup.sharedContext?.trim() ? 1 : 0) +
     (activeGroup.sharedSkills ?? []).filter((s) => s.enabled).length;
@@ -18614,6 +18646,8 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
                 <button class="workflow-mode-btn ${workflowMode === "a2a_relay" ? "active" : ""}" data-workflow-mode="a2a_relay" type="button">${tHtml("接力")}</button>
                 <button class="workflow-mode-btn ${workflowMode === "commander" ? "active" : ""}" data-workflow-mode="commander" type="button">${tHtml("指挥官")}</button>
               </div>
+              ${modeAutoChipHtml}
+              ${atAllChipHtml}
               ${commanderSelectHtml}
               ${
                 workflowMode === "a2a_relay" || workflowMode === "commander"
@@ -18633,7 +18667,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
               <span class="wx-toolbar-stop-wrap">${renderGroupStopButtonHtml(activeGroup)}</span>
               ${relayTemplateSelectHtml}
               <button id="wx-group-target-popover-btn" class="wx-toolbar-chip ${selectedTargets.length > 0 || selectedAutoChannels.length > 0 || groupTargetPopoverOpen ? "active" : ""}" type="button" title="${tHtml("指定接收成员（输入 @ 也可快捷点名）")}">@ ${escapeHtml(selectedTargetLabel)}</button>
-              <button class="wx-toolbar-chip ${crossMemberContext ? "active" : ""}" data-toggle-cross-ctx="1" type="button" title="${tHtml("开启后成员可互看未读回复；盲测对比时可关闭")}">${tHtml("成员互看")}</button>
+              <button class="wx-toolbar-chip ${crossMemberContext ? "active" : ""}" data-toggle-cross-ctx="1" type="button" aria-pressed="${crossMemberContext}" title="${tHtml("开启后成员可互看未读回复；盲测对比时可关闭")}">${tHtml("成员互看")}：${crossMemberContext ? tHtml("开") : tHtml("关")}</button>
             </div>
             <div class="wx-toolbar-right">
               ${
@@ -18649,6 +18683,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
               }
             </div>
           </div>
+          ${modeAutoBannerHtml}
           ${harkWorkflowHintHtml}
           ${
             groupTargetPopoverOpen
@@ -18674,6 +18709,8 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
             <button class="workflow-mode-btn ${workflowMode === "a2a_relay" ? "active" : ""}" data-workflow-mode="a2a_relay" type="button">${tHtml("A2A接力")}</button>
             <button class="workflow-mode-btn ${workflowMode === "commander" ? "active" : ""}" data-workflow-mode="commander" type="button">${tHtml("指挥官")}</button>
           </div>
+          ${modeAutoChipHtml}
+          ${atAllChipHtml}
           ${commanderSelectHtml}
           ${workflowMode === "a2a_relay" || workflowMode === "commander" ? `
             <div class="workflow-hops-group">
@@ -18691,8 +18728,9 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
           }
           <span class="wx-toolbar-stop-wrap">${renderGroupStopButtonHtml(activeGroup)}</span>
           ${relayTemplateSelectHtml}
-          <button class="workflow-mode-btn ${crossMemberContext ? "active" : ""}" data-toggle-cross-ctx="1" type="button" title="${tHtml("开启后成员可互看未读回复；盲测对比时可关闭")}">${tHtml("成员互看")}</button>
+          <button class="workflow-mode-btn ${crossMemberContext ? "active" : ""}" data-toggle-cross-ctx="1" type="button" aria-pressed="${crossMemberContext}" title="${tHtml("开启后成员可互看未读回复；盲测对比时可关闭")}">${tHtml("成员互看")}：${crossMemberContext ? tHtml("开") : tHtml("关")}</button>
         </div>
+        ${modeAutoBannerHtml}
         ${harkWorkflowHintHtml}
         <div class="group-target-chips grouped">
           <button class="group-target-chip ${selectedTargets.length === 0 && selectedAutoIds.length === 0 ? "active" : ""}" data-group-target="all" type="button">${tHtml("全体成员")}</button>
@@ -22167,13 +22205,41 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       if (modal.kind !== "none" || !state.activeGroupId) return;
       const mode = btn.dataset.workflowMode as GroupWorkflowMode | undefined;
       const activeGroup = state.groupChats.find((g) => g.id === state.activeGroupId);
-      if (!mode || !activeGroup || (activeGroup.workflowMode ?? "parallel") === mode) return;
+      if (!mode || !activeGroup) return;
+      setGroupModeAuto(activeGroup.id, false);
+      if ((activeGroup.workflowMode ?? "parallel") === mode) { rerenderPreservingScroll(); return; }
       await callCommand("update_group_workflow", {
         groupId: activeGroup.id,
         workflowMode: mode,
         maxRelayHops: activeGroup.maxRelayHops ?? 2,
         commander: activeGroup.commander ?? null,
       });
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-toggle-mode-auto]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (modal.kind !== "none" || !state.activeGroupId) return;
+      setGroupModeAuto(state.activeGroupId, !isGroupModeAutoOn(state.activeGroupId));
+      rerenderPreservingScroll();
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-mention-all]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const gid = state.activeGroupId;
+      if (!gid) return;
+      groupTargets[gid] = [];
+      groupAutoChannels[gid] = [];
+      const input = document.querySelector<HTMLTextAreaElement>("#group-chat-input");
+      const cur = groupDrafts[gid] ?? input?.value ?? "";
+      if (!cur.includes("@全体成员") && !/@all\b/i.test(cur)) {
+        groupDrafts[gid] = `@全体成员 ${cur}`;
+      }
+      rerenderPreservingScroll();
+      const next = document.querySelector<HTMLTextAreaElement>("#group-chat-input");
+      next?.focus();
+      next?.setSelectionRange(next.value.length, next.value.length);
     });
   });
 
@@ -22681,6 +22747,19 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         );
         groupAutoChannels[gid] = chosenAutoChannels;
       }
+      // 自动选模式：发送前按任务类型切换（手动覆盖时跳过）；切换失败则中止发送、保留草稿。
+      if (group && isGroupModeAutoOn(gid)) {
+        const rec = recommendGroupMode(raw || combinedContent, group.members.length);
+        if (rec.mode !== (group.workflowMode ?? "parallel")) {
+          const switched = await callCommand("update_group_workflow", {
+            groupId: gid,
+            workflowMode: rec.mode,
+            maxRelayHops: group.maxRelayHops ?? 2,
+            commander: group.commander ?? null,
+          });
+          if (!switched) { showInlineNotice(`自动切换为${GROUP_MODE_LABELS[rec.mode]}模式失败，未发送，草稿已保留`); return; }
+        }
+      }
       replyToId = groupReplyToMsgId[gid] ?? null;
       forceChatScrollBottomKeys.add(`group:${gid}`);
       groupDrafts[gid] = "";
@@ -23114,6 +23193,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       syncInlineMentionAutoExclusion();
       updateComposerHint();
       syncMentionMenu();
+      const banner = document.querySelector<HTMLElement>("#group-mode-auto-banner");
+      if (banner) {
+        banner.textContent = groupModeAutoBannerText(activeGid, activeWorkflowMode, groupInputEl.value, activeGroup.members.length);
+      }
     });
     groupInputEl.addEventListener("click", () => {
       syncMentionMenu();

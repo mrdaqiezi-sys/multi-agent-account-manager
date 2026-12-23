@@ -17656,3 +17656,22 @@ html[data-platform="ios"] .inline-proxy-sponsor-cta {
 }
 .wx-rail-resizer::after { left: 4px; width: 3px; }
 body.wx-col-resizing iframe { pointer-events: none !important; }
+
+/* v0.9.21 群聊自动选模式横幅 */
+.group-mode-auto-banner {
+  font-size: 11.5px;
+  line-height: 1.5;
+  padding: 5px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--wx-border);
+  color: var(--wx-text-sub);
+  background: var(--wx-card-bg);
+}
+.group-mode-auto-banner.on {
+  border-color: var(--wx-accent);
+  color: var(--wx-accent);
+}
+.wx-toolbar-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
