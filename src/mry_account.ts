@@ -179,6 +179,7 @@ export function recordMrySync(channel: string, note: string): MrySyncState {
 // ---- AI dispatch board (调度台), local persistence ----
 const DISPATCH_KEY = "mrylabs.dispatchTasks.v1";
 export type DispatchTaskStatus = "todo" | "doing" | "review" | "done" | "blocked";
+export interface DispatchTaskLog { atMs: number; text: string }
 export interface DispatchTask {
   id: string;
   title: string;
@@ -186,6 +187,11 @@ export interface DispatchTask {
   status: DispatchTaskStatus;
   progress: number; // 0..100
   updatedAtMs: number;
+  priority?: "high" | "normal" | "low";
+  parentId?: string | null; // 拆解子任务
+  approval?: "pending" | "approved" | "rejected" | null; // 审批
+  createdAtMs?: number;
+  log?: DispatchTaskLog[]; // 执行记录
 }
 const DISPATCH_STATUSES: DispatchTaskStatus[] = ["todo", "doing", "review", "done", "blocked"];
 export function sanitizeDispatchTasks(raw: unknown): DispatchTask[] {
@@ -204,6 +210,11 @@ export function sanitizeDispatchTasks(raw: unknown): DispatchTask[] {
         : "todo",
       progress: Number.isFinite(progress) ? Math.max(0, Math.min(100, Math.round(progress))) : 0,
       updatedAtMs: Number.isFinite(Number(x.updatedAtMs)) ? Number(x.updatedAtMs) : 0,
+      priority: x.priority === "high" || x.priority === "low" ? x.priority : "normal",
+      parentId: x.parentId ? String(x.parentId).slice(0, 80) : null,
+      approval: x.approval === "pending" || x.approval === "approved" || x.approval === "rejected" ? x.approval : null,
+      createdAtMs: Number.isFinite(Number(x.createdAtMs)) ? Number(x.createdAtMs) : (Number(x.updatedAtMs) || 0),
+      log: Array.isArray(x.log) ? x.log.slice(0, 30).map((l) => ({ atMs: Number(l?.atMs) || 0, text: String(l?.text || "").slice(0, 200) })).filter((l) => l.text) : [],
     });
     if (out.length >= 200) break;
   }
@@ -220,4 +231,39 @@ export function saveDispatchTasks(tasks: DispatchTask[]): void {
   try {
     localStorage.setItem(DISPATCH_KEY, JSON.stringify(sanitizeDispatchTasks(tasks)));
   } catch { /* ignore */ }
+}
+
+// ---- Server control token: AES-GCM encrypted at rest (device-local key) ----
+// Scope honesty: this protects against casual plaintext exposure in local
+// storage; the key lives on this device, it is NOT a user-password vault.
+const SERVER_TOKEN_KEY = "mrylabs.serverTokenEnc.v1";
+const SERVER_DEVICE_KEY = "mrylabs.serverDeviceKey.v1";
+async function serverDeviceKey(): Promise<CryptoKey> {
+  let raw = "";
+  try { raw = localStorage.getItem(SERVER_DEVICE_KEY) || ""; } catch { /* ignore */ }
+  if (!raw) {
+    raw = b64(crypto.getRandomValues(new Uint8Array(32)));
+    try { localStorage.setItem(SERVER_DEVICE_KEY, raw); } catch { /* ignore */ }
+  }
+  return crypto.subtle.importKey("raw", unb64(raw) as BufferSource, "AES-GCM", false, ["encrypt", "decrypt"]);
+}
+export async function saveServerTokenEncrypted(token: string): Promise<void> {
+  if (!token) { try { localStorage.removeItem(SERVER_TOKEN_KEY); } catch { /* ignore */ } return; }
+  const key = await serverDeviceKey();
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv: iv as BufferSource }, key, new TextEncoder().encode(token));
+  try { localStorage.setItem(SERVER_TOKEN_KEY, JSON.stringify({ iv: b64(iv), data: b64(new Uint8Array(cipher)) })); } catch { /* ignore */ }
+}
+export async function loadServerTokenEncrypted(): Promise<string> {
+  try {
+    const raw = localStorage.getItem(SERVER_TOKEN_KEY);
+    if (!raw) return "";
+    const { iv, data } = JSON.parse(raw);
+    const key = await serverDeviceKey();
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(iv) as BufferSource }, key, unb64(data) as BufferSource);
+    return new TextDecoder().decode(plain);
+  } catch { return ""; }
+}
+export function hasServerTokenEncrypted(): boolean {
+  try { return Boolean(localStorage.getItem(SERVER_TOKEN_KEY)); } catch { return false; }
 }

@@ -1511,6 +1511,70 @@ async fn fetch_subscription_nodes(
   mgr.fetch_subscription_nodes(&source).await
 }
 
+
+/// Server control panel: real backend call (no simulation).
+/// Contract: GET {base}/api/status, GET {base}/api/logs,
+/// POST {base}/api/actions/{restart-service|start-service|stop-service|reboot|shutdown}
+/// with `Authorization: Bearer <token>`. Base must be https (loopback http
+/// allowed for local debugging). Redirects are NOT followed so the token
+/// cannot leak to another host. Errors are returned verbatim (status +
+/// truncated body); the token is never included in errors/logs.
+#[tauri::command]
+async fn server_control_request(
+  webview: tauri::Webview,
+  base_url: String,
+  token: String,
+  action: String,
+) -> Result<String, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以调用服务器控制".to_string());
+  }
+  let base = base_url.trim().trim_end_matches('/');
+  let parsed = url::Url::parse(base).map_err(|_| "后端地址格式无效".to_string())?;
+  let loopback = matches!(parsed.host_str(), Some("127.0.0.1") | Some("localhost"));
+  if parsed.scheme() != "https" && !(parsed.scheme() == "http" && loopback) {
+    return Err("后端地址只接受 https://（本机调试可用 http://127.0.0.1 / localhost）".to_string());
+  }
+  if !parsed.username().is_empty() || parsed.password().is_some() {
+    return Err("后端地址不得包含账号密码，令牌请填在凭据框".to_string());
+  }
+  let (method, path) = match action.as_str() {
+    "status" => (reqwest::Method::GET, "/api/status".to_string()),
+    "logs" => (reqwest::Method::GET, "/api/logs?tail=100".to_string()),
+    "restart-service" | "start-service" | "stop-service" | "reboot" | "shutdown" => {
+      (reqwest::Method::POST, format!("/api/actions/{action}"))
+    }
+    _ => return Err("不支持的服务器动作".to_string()),
+  };
+  let client = crate::platform::new_reqwest_client_builder()
+    .connect_timeout(std::time::Duration::from_secs(8))
+    .timeout(std::time::Duration::from_secs(20))
+    .redirect(reqwest::redirect::Policy::none())
+    .build()
+    .map_err(|e| format!("创建请求失败: {e}"))?;
+  let mut req = client.request(method, format!("{base}{path}"));
+  if !token.trim().is_empty() {
+    req = req.bearer_auth(token.trim());
+  }
+  let resp = req.send().await.map_err(|e| {
+    // reqwest errors may embed the URL; strip to kind-only to avoid
+    // leaking endpoint details into logs/UI beyond what user typed.
+    if e.is_connect() { "连接后端失败（网络不可达或证书校验失败，未降级）".to_string() }
+    else if e.is_timeout() { "连接后端超时".to_string() }
+    else { "请求后端失败".to_string() }
+  })?;
+  let status = resp.status();
+  let body = resp.text().await.unwrap_or_default();
+  let body: String = body.chars().take(8000).collect();
+  if status.is_redirection() {
+    return Err(format!("后端返回重定向 HTTP {}，已拒绝跟随（防令牌外泄）", status.as_u16()));
+  }
+  if !status.is_success() {
+    return Err(format!("后端返回 HTTP {}: {}", status.as_u16(), body.trim()));
+  }
+  Ok(body)
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn save_proxy_pool(
@@ -4345,6 +4409,7 @@ pub fn run() {
       test_account_proxy,
       update_relay_proxy_settings,
       fetch_subscription_nodes,
+      server_control_request,
       save_proxy_pool,
       rotate_account_proxy_session,
       delete_proxy_pool,

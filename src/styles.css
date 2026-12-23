@@ -17675,3 +17675,19 @@ body.wx-col-resizing iframe { pointer-events: none !important; }
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+/* v0.9.21 安卓小屏适配：群聊/调度台/服务器/代理池不截断、可换行滚动 */
+@media (max-width: 640px) {
+  .group-mode-auto-banner { font-size: 11px; word-break: break-word; }
+  .group-workflow-bar, .wx-composer-toolbar { flex-wrap: wrap; row-gap: 6px; }
+  .workflow-mode-group { flex-wrap: wrap; }
+  .dispatch-card, .proxy-pool-modal { width: calc(100vw - 16px) !important; max-width: calc(100vw - 16px) !important; max-height: 92dvh; overflow-y: auto; }
+  .dispatch-new-row { flex-wrap: wrap; }
+  .dispatch-new-row > * { min-width: 0; flex: 1 1 120px; }
+  .dispatch-seats { flex-wrap: wrap; }
+  .dispatch-task-head { flex-wrap: wrap; row-gap: 4px; }
+  .proxy-pool-grid { grid-template-columns: 1fr !important; }
+  .sync-inline-row { flex-wrap: wrap; }
+  .sync-inline-row > input { flex: 1 1 160px; min-width: 0; }
+  .pool-sub-list, .pool-account-list { max-height: 38dvh; overflow-y: auto; }
+}
