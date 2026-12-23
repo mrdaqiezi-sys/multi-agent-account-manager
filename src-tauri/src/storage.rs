@@ -44,6 +44,10 @@ fn default_silent_sync_interval_mins() -> u16 {
   15
 }
 
+/// Sentinel sent to the frontend instead of real secrets. Saving settings
+/// with this value keeps the stored secret unchanged.
+pub const SECRET_MASK: &str = "********";
+
 fn default_webdav_filename() -> String {
   "maam-sync.maam".to_string()
 }
@@ -2489,7 +2493,7 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         settings.webdav.username = u.trim().to_string();
       }
       if let Some(p) = webdav_obj.get("password").and_then(|v| v.as_str()) {
-        settings.webdav.password = p.to_string();
+        if p != SECRET_MASK { settings.webdav.password = p.to_string(); }
       }
       if let Some(h) = webdav_obj
         .get("authHeaderName")
@@ -2503,7 +2507,7 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         .or_else(|| webdav_obj.get("auth_token"))
         .and_then(|v| v.as_str())
       {
-        settings.webdav.auth_token = t.to_string();
+        if t != SECRET_MASK { settings.webdav.auth_token = t.trim().to_string(); }
       }
       if let Some(g) = webdav_obj
         .get("gistId")
@@ -2602,7 +2606,7 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
         .or_else(|| webdav_obj.get("sync_passphrase"))
         .and_then(|v| v.as_str())
       {
-        settings.webdav.sync_passphrase = v.to_string();
+        if v != SECRET_MASK { settings.webdav.sync_passphrase = v.to_string(); }
       }
       if let Some(v) = webdav_obj
         .get("lastSyncAtMs")

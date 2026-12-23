@@ -141,6 +141,37 @@ fn secure_delete_file(path: &Path) {
 /// never stored in the database, settings, logs, or chat. If an encrypted
 /// database exists but the key is gone, refuse to mint a new key (that would
 /// silently orphan the data) and stop writes instead.
+/// True if any payload row is already encrypted. Used to tell a legacy
+/// plaintext database (safe to mint a key and migrate) apart from an
+/// encrypted database whose key file was lost (must refuse).
+fn database_has_encrypted_rows(directory: &Path) -> DbResult<bool> {
+  use rusqlite::OpenFlags;
+  let path = directory.join("accounts.db");
+  let connection = Connection::open_with_flags(
+    &path,
+    OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+  )?;
+  for table in TABLES {
+    let exists: bool = connection.query_row(
+      "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+      params![table],
+      |row| row.get(0),
+    )?;
+    if !exists {
+      continue;
+    }
+    let found: bool = connection.query_row(
+      &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE payload LIKE ?1)"),
+      params![format!("{ENC_PREFIX}%")],
+      |row| row.get(0),
+    )?;
+    if found {
+      return Ok(true);
+    }
+  }
+  Ok(false)
+}
+
 fn load_or_create_master_key(directory: &Path) -> DbResult<PayloadCipher> {
   let key_path = directory.join("accounts.key");
   if key_path.try_exists()? {
@@ -157,7 +188,10 @@ fn load_or_create_master_key(directory: &Path) -> DbResult<PayloadCipher> {
     restrict_permissions(&key_path, 0o600);
     return Ok(PayloadCipher { key });
   }
-  if directory.join("accounts.db").try_exists()? {
+  if directory.join("accounts.db").try_exists()? && database_has_encrypted_rows(directory)? {
+    // Encrypted rows without the key would be orphaned by minting a new
+    // key; refuse. A legacy plaintext database (pre-encryption upgrade,
+    // no key file yet) falls through: mint a key and re-encrypt on open.
     return Err("本地主密钥缺失，无法解密已有账号数据库，已停止写入".into());
   }
   let mut key = [0u8; 32];
@@ -688,6 +722,15 @@ impl Database {
     if recover_interrupted(&mut store) {
       database.save(&mut store, MessageWrites::All)?;
     }
+    // Legacy plaintext rows (pre-encryption upgrade): re-encrypt now and
+    // purge the old plaintext pages instead of waiting for a later save.
+    if !database.index.plaintext.is_empty() {
+      database.save(&mut store, MessageWrites::All)?;
+      let _ = database.connection.execute_batch(
+        "PRAGMA secure_delete=ON; PRAGMA wal_checkpoint(TRUNCATE); VACUUM;",
+      );
+      restrict_database_files(directory);
+    }
     Ok((database, store))
   }
 
@@ -1106,6 +1149,77 @@ mod tests {
     let (_, restored, notice2) = AccountStorage::open(&legacy);
     assert!(notice2.is_none());
     assert_eq!(restored.settings.webdav.password, "fake-webdav-password");
+  }
+
+  #[test]
+  fn legacy_plaintext_db_without_key_migrates_and_reencrypts() {
+    let dir = TempDir::new("legacy-plaintext");
+    let legacy = dir.0.join("accounts.json");
+    // Create an encrypted db, then simulate a pre-encryption install by
+    // rewriting payloads to plaintext and deleting the key file.
+    let (mut storage, mut store, _) = AccountStorage::open(&legacy);
+    store.settings.webdav.password = "fake-legacy-password".to_string();
+    storage.save(&mut store, MessageWrites::All).unwrap();
+    drop(storage);
+    {
+      // Faithful downgrade: decrypt every payload back to plaintext.
+      let hex = fs::read_to_string(dir.0.join("accounts.key")).unwrap();
+      let mut key = [0u8; 32];
+      for (i, byte) in key.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex.trim()[i * 2..i * 2 + 2], 16).unwrap();
+      }
+      let cipher = PayloadCipher { key };
+      let connection = Connection::open(dir.0.join("accounts.db")).unwrap();
+      for table in TABLES {
+        let rows: Vec<(String, String, String)> = {
+          let mut stmt = connection
+            .prepare(&format!("SELECT owner,id,payload FROM {table}"))
+            .unwrap();
+          let mapped = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap();
+          mapped.collect::<rusqlite::Result<_>>().unwrap()
+        };
+        for (owner, id, payload) in rows {
+          let (plain, _) = cipher.decrypt(table, &owner, &id, &payload).unwrap();
+          connection
+            .execute(
+              &format!("UPDATE {table} SET payload=?1 WHERE owner=?2 AND id=?3"),
+              params![plain, owner, id],
+            )
+            .unwrap();
+        }
+      }
+    }
+    fs::remove_file(dir.0.join("accounts.key")).unwrap();
+
+    let (storage2, restored, notice) = AccountStorage::open(&legacy);
+    assert!(notice.is_none(), "legacy plaintext db must open: {notice:?}");
+    assert!(storage2.error().is_none());
+    assert_eq!(restored.settings.webdav.password, "fake-legacy-password");
+    assert!(dir.0.join("accounts.key").exists(), "new key minted");
+    drop(storage2);
+    let db_bytes = fs::read(dir.0.join("accounts.db")).unwrap();
+    assert!(
+      !db_bytes.windows(19).any(|w| w == b"fake-legacy-passwor"),
+      "plaintext must be re-encrypted and purged on open"
+    );
+  }
+
+  #[test]
+  fn encrypted_db_without_key_is_refused() {
+    let dir = TempDir::new("encrypted-no-key");
+    let legacy = dir.0.join("accounts.json");
+    let (mut storage, mut store, _) = AccountStorage::open(&legacy);
+    store.settings.webdav.password = "fake-secret".to_string();
+    storage.save(&mut store, MessageWrites::All).unwrap();
+    drop(storage);
+    fs::remove_file(dir.0.join("accounts.key")).unwrap();
+
+    let (storage2, _, notice) = AccountStorage::open(&legacy);
+    assert!(notice.is_some());
+    assert!(storage2.error().is_some());
+    assert!(!dir.0.join("accounts.key").exists(), "must not mint orphan key");
   }
 
   #[test]

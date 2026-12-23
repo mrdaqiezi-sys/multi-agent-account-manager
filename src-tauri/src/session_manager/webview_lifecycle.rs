@@ -2355,19 +2355,23 @@ impl SessionManager {
         let _ = &popup_parsed_uuid;
         popup_builder = popup_builder.data_directory(popup_profile_dir.clone());
       }
+      // Fail closed: an account with a proxy configured must never fall
+      // back to a direct connection when proxy resolution fails.
       #[cfg(windows)]
       {
         popup_builder = match popup_proxy_url.as_ref()
           .map(crate::proxy_bridge::resolve_local_http_proxy).transpose() {
           Ok(Some(effective)) => popup_builder
             .additional_browser_args(&platform::windows_proxy_browser_args(&effective)),
-          _ => popup_builder.additional_browser_args(platform::WINDOWS_DEFAULT_ACCOUNT_BROWSER_ARGS),
+          Ok(None) => popup_builder.additional_browser_args(platform::WINDOWS_DEFAULT_ACCOUNT_BROWSER_ARGS),
+          Err(_) => return tauri::webview::NewWindowResponse::Deny,
         };
       }
       #[cfg(not(any(windows, target_os = "macos")))]
       if let Some(ref proxy) = popup_proxy_url {
-        if let Ok(effective) = crate::proxy_bridge::resolve_local_http_proxy(proxy) {
-          popup_builder = popup_builder.proxy_url(effective);
+        match crate::proxy_bridge::resolve_local_http_proxy(proxy) {
+          Ok(effective) => popup_builder = popup_builder.proxy_url(effective),
+          Err(_) => return tauri::webview::NewWindowResponse::Deny,
         }
       }
       match popup_builder.build() {
@@ -2549,11 +2553,16 @@ impl SessionManager {
         } else {
           None
         };
-        let bridge_js = crate::desktop_tools::build_webview_desktop_bridge_js(
-          local_os,
-          &remote_hosts,
-          true,
-        );
+        // Custom sites never get the desktop-control bridge.
+        let bridge_js = if key.provider_id.is_custom() {
+          String::new()
+        } else {
+          crate::desktop_tools::build_webview_desktop_bridge_js(
+            local_os,
+            &remote_hosts,
+            true,
+          )
+        };
         (
           Self::resolve_account_effective_proxy(&locked.store, account)?,
           account.timezone.clone(),
@@ -3820,7 +3829,7 @@ impl SessionManager {
         committed: false,
       });
       let remote_hosts = Self::collect_online_remote_control_hosts(&locked);
-      let desktop_bridge_script = if remote_hosts.is_empty() {
+      let desktop_bridge_script = if remote_hosts.is_empty() || account.provider_id.is_custom() {
         None
       } else {
         Some(crate::desktop_tools::build_mobile_webview_desktop_bridge_js(&remote_hosts))

@@ -2049,7 +2049,7 @@ async fn handle_local_mcp_http(
         } else if let Some(policy_err) = match (classify_tool_risk(tool_name, &tool_args), cu_settings.approval_mode) {
           (DesktopToolRisk::ReadOnly, _) => None,
           (_, ComputerUseApprovalMode::AlwaysAsk) => Some("本地 MCP 通道处于「每次询问」安全模式，仅允许只读工具，请在叠号设置中调整权限策略后再调用。"),
-          (DesktopToolRisk::HighRisk, ComputerUseApprovalMode::AutoGuiAskShell) => Some("本地 MCP 通道当前仅允许只读与常规桌面操作，高危操作（Shell/写文件）需要开启「完全自动」模式。"),
+          (DesktopToolRisk::HighRisk, _) => Some("本地 MCP 通道不允许高危操作（Shell/写文件/发文件），请在应用内经用户确认后执行。"),
           _ => None,
         } {
           json!({

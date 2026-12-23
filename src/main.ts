@@ -24763,7 +24763,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     if (cur.kind !== "sync" || !cur.lanShareInfo) return;
     try {
       await navigator.clipboard.writeText(cur.lanShareInfo.syncUri);
-      cur.copyHint = t("已复制同步串（可在另一台设备地址栏直接粘贴）");
+      cur.copyHint = t("已复制同步地址（口令需在另一台设备手动输入）");
     } catch {
       cur.copyHint = t("复制失败，请手动抄录地址与口令");
     }

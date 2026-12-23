@@ -852,7 +852,10 @@ pub async fn spawn_lan_sync_server(
   let ip = detect_lan_ipv4()
     .ok_or_else(|| "未检测到可用的局域网 IPv4 地址，请确认设备已连接 Wi-Fi 或局域网".to_string())?;
   let address = format!("{ip}:{port}");
-  let sync_uri = format!("maam-sync://{address}#{}", percent_encode_component(&passphrase));
+  // QR/sync string carries only the address; the passphrase is shown
+  // separately on the sender screen and typed on the receiver, so a
+  // photographed QR alone cannot fetch the bundle.
+  let sync_uri = format!("maam-sync://{address}");
   let qr_svg = render_qr_svg(&sync_uri)?;
   let expected_token = derive_lan_token(port, &passphrase);
   let expires_at_ms = now_ms() + ttl_secs.saturating_mul(1000);

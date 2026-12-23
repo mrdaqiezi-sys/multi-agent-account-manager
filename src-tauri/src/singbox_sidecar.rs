@@ -1405,28 +1405,55 @@ async fn send_subscription_get(
   url: &str,
   no_proxy: bool,
   user_agent: &str,
-) -> Result<reqwest::Response, reqwest::Error> {
-  let builder = crate::platform::new_reqwest_client_builder()
-    .connect_timeout(Duration::from_secs(6))
-    .timeout(Duration::from_secs(12))
-    .redirect(reqwest::redirect::Policy::custom(|attempt| {
-      // 逐跳复验：重定向不得降级 http 或跳私网
-      if attempt.previous().len() >= 5 {
-        attempt.error("订阅重定向次数过多")
-      } else if validate_subscription_url(attempt.url().as_str()).is_ok() {
-        attempt.follow()
-      } else {
-        attempt.error("订阅重定向到未授权地址")
+) -> Result<reqwest::Response, String> {
+  // Manual redirect following: every hop is re-validated, its host is
+  // resolved and checked to be all-public, and the connection is pinned
+  // to those addresses (DNS-rebinding / TOCTOU defence). When a system
+  // proxy is in play the proxy resolves DNS, so pinning is skipped but
+  // URL validation still applies per hop.
+  let mut current = validate_subscription_url(url)?;
+  for hop in 0..=5 {
+    let mut builder = crate::platform::new_reqwest_client_builder()
+      .connect_timeout(Duration::from_secs(6))
+      .timeout(Duration::from_secs(12))
+      .redirect(reqwest::redirect::Policy::none())
+      .user_agent(user_agent);
+    if no_proxy {
+      builder = builder.no_proxy();
+      if let Some(host) = current.host_str() {
+        let port = current.port_or_known_default().unwrap_or(443);
+        let addrs = crate::protocol_client::resolve_public_media_addrs(host, port, None)
+          .await
+          .map_err(|_| "订阅链接解析到非公网地址，已拦截".to_string())?;
+        builder = builder.resolve_to_addrs(host, &addrs);
       }
-    }))
-    .user_agent(user_agent);
-  let builder = if no_proxy { builder.no_proxy() } else { builder };
-  let client = builder.build()?;
-  client
-    .get(url)
-    .header(reqwest::header::ACCEPT, "*/*")
-    .send()
-    .await
+    }
+    let client = builder.build().map_err(|e| format!("拉取订阅失败: {}", format_error_chain(&e)))?;
+    let resp = client
+      .get(current.clone())
+      .header(reqwest::header::ACCEPT, "*/*")
+      .send()
+      .await
+      .map_err(|e| format!("拉取订阅失败: {}", format_error_chain(&e)))?;
+    if resp.status().is_redirection() {
+      if hop == 5 {
+        return Err("订阅重定向次数过多".to_string());
+      }
+      let location = resp
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| "订阅重定向缺少目标地址".to_string())?;
+      let next = current
+        .join(location)
+        .map_err(|_| "订阅重定向地址无效".to_string())?;
+      current = validate_subscription_url(next.as_str())
+        .map_err(|_| "订阅重定向到未授权地址".to_string())?;
+      continue;
+    }
+    return Ok(resp);
+  }
+  Err("订阅重定向次数过多".to_string())
 }
 
 async fn fetch_via_reqwest(
@@ -1434,9 +1461,7 @@ async fn fetch_via_reqwest(
   no_proxy: bool,
   user_agent: &str,
 ) -> Result<Vec<SubscriptionNode>, String> {
-  let mut resp = send_subscription_get(url, no_proxy, user_agent)
-    .await
-    .map_err(|e| format!("拉取订阅失败: {}", format_error_chain(&e)))?;
+  let mut resp = send_subscription_get(url, no_proxy, user_agent).await?;
   let status = resp.status();
   if !status.is_success() {
     let body_hint = resp.text().await.unwrap_or_default();

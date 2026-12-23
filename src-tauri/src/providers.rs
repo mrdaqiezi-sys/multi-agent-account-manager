@@ -398,7 +398,9 @@ pub fn sync_custom_providers(records: &[crate::storage::CustomProviderRecord]) {
         return None;
       }
       let host = parsed.host_str()?.trim().to_ascii_lowercase();
-      if host.is_empty() {
+      if host.is_empty()
+        || !crate::protocol_client::is_safe_public_url(parsed.as_str(), true)
+      {
         return None;
       }
       let origin = parsed.origin().ascii_serialization();
@@ -525,12 +527,21 @@ pub fn classify_top_level_url(spec: &ProviderSpec, url: &Url, allow_blank: bool)
   if host_matches(host, "accounts.google.com") {
     return NavigationDecision::ExternalGoogleOAuth;
   }
-  if spec
-    .allowed_hosts
-    .iter()
-    .any(|allowed| allowed != "*" && host_matches(host, allowed))
-    || is_embedded_widget_url(url, host)
-  {
+  // Custom sites: exact host only (no arbitrary subdomains) and the
+  // embedded-widget whitelist does not apply.
+  let host_allowed = if spec.info.id.is_custom() {
+    spec
+      .allowed_hosts
+      .iter()
+      .any(|allowed| allowed != "*" && host.eq_ignore_ascii_case(allowed))
+  } else {
+    spec
+      .allowed_hosts
+      .iter()
+      .any(|allowed| allowed != "*" && host_matches(host, allowed))
+      || is_embedded_widget_url(url, host)
+  };
+  if host_allowed {
     NavigationDecision::AllowHttps
   } else {
     NavigationDecision::Deny

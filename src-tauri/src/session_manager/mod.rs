@@ -2660,7 +2660,22 @@ impl SessionManager {
       conflicts: locked.conflicts.clone(),
       notice: locked.notice.clone(),
       modal_active: locked.modal_active,
-      settings: locked.store.settings.clone(),
+      settings: {
+        // Never send real secrets to the frontend; mask keeps presence
+        // checks working and round-trips without overwriting (see
+        // SECRET_MASK handling in storage settings merge).
+        let mut settings = locked.store.settings.clone();
+        for secret in [
+          &mut settings.webdav.password,
+          &mut settings.webdav.auth_token,
+          &mut settings.webdav.sync_passphrase,
+        ] {
+          if !secret.is_empty() {
+            *secret = crate::storage::SECRET_MASK.to_string();
+          }
+        }
+        settings
+      },
       global_shortcut_active: locked.global_shortcut_active,
       global_shortcut_error: locked.global_shortcut_error.clone(),
       group_chats: locked.store.group_chats.clone(),

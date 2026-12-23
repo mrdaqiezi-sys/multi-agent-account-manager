@@ -1271,13 +1271,15 @@ impl SessionManager {
       let summary = summarize_tool_call(&act.tool, &act.args);
       let (allow_gui, allow_high_risk) = get_chat_desktop_session_allows(chat_key);
       let global_auto = self.auto_approve.load(Ordering::SeqCst)
+        && risk != DesktopToolRisk::HighRisk
         && !Self::is_catastrophic_desktop_command(&act.tool, &act.args);
       let need_approval = if global_auto {
         false
       } else {
         match (cu_settings.approval_mode, risk) {
           (_, DesktopToolRisk::ReadOnly) => false,
-          (ComputerUseApprovalMode::AutoAll, _) => false,
+          (ComputerUseApprovalMode::AutoAll, DesktopToolRisk::Gui) => false,
+          (ComputerUseApprovalMode::AutoAll, DesktopToolRisk::HighRisk) => !allow_high_risk,
           (ComputerUseApprovalMode::AutoGuiAskShell, DesktopToolRisk::Gui) => false,
           (ComputerUseApprovalMode::AutoGuiAskShell, DesktopToolRisk::HighRisk) => !allow_high_risk,
           (ComputerUseApprovalMode::AlwaysAsk, DesktopToolRisk::Gui) => !allow_gui,
@@ -1920,11 +1922,13 @@ impl SessionManager {
         for act in &actions {
           let risk = classify_tool_risk(&act.tool, &act.args);
           let auto_pass = global_auto_enabled
+            && risk != DesktopToolRisk::HighRisk
             && !Self::is_catastrophic_desktop_command(&act.tool, &act.args);
           let must_ask = !auto_pass
             && match (cu_settings.approval_mode, risk) {
               (_, DesktopToolRisk::ReadOnly) => false,
-              (ComputerUseApprovalMode::AutoAll, _) => false,
+              (ComputerUseApprovalMode::AutoAll, DesktopToolRisk::Gui) => false,
+              (ComputerUseApprovalMode::AutoAll, DesktopToolRisk::HighRisk) => true,
               (ComputerUseApprovalMode::AutoGuiAskShell, DesktopToolRisk::Gui) => false,
               (ComputerUseApprovalMode::AutoGuiAskShell, DesktopToolRisk::HighRisk) => true,
               (ComputerUseApprovalMode::AlwaysAsk, DesktopToolRisk::Gui) => true,

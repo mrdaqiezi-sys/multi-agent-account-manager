@@ -2516,7 +2516,7 @@ impl SessionManager {
           committed: false,
         });
         let remote_hosts = Self::collect_online_remote_control_hosts(&locked);
-        if remote_hosts.is_empty() {
+        if remote_hosts.is_empty() || key.provider_id.is_custom() {
           None
         } else {
           Some(crate::desktop_tools::build_mobile_webview_desktop_bridge_js(&remote_hosts))

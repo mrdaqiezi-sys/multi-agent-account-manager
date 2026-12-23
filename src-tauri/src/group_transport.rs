@@ -966,7 +966,8 @@ where
       };
       let need_approval = match (settings.approval_mode, risk) {
         (_, DesktopToolRisk::ReadOnly) => false,
-        (ComputerUseApprovalMode::AutoAll, _) => false,
+        (ComputerUseApprovalMode::AutoAll, DesktopToolRisk::Gui) => false,
+        (ComputerUseApprovalMode::AutoAll, DesktopToolRisk::HighRisk) => !session_allow_high_risk,
         (ComputerUseApprovalMode::AutoGuiAskShell, DesktopToolRisk::Gui) => false,
         (ComputerUseApprovalMode::AutoGuiAskShell, DesktopToolRisk::HighRisk) => {
           !session_allow_high_risk

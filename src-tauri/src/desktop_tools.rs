@@ -377,7 +377,7 @@ pub fn build_webview_desktop_bridge_js(
     }}
 
     var TOOL_RE = /^desktop_(ui_tree|screenshot|mouse|keyboard|clipboard|open|file|send_file|shell|browser)$/i;
-    var READ_ONLY_TOOLS = new Set(['desktop_ui_tree', 'desktop_screenshot', 'desktop_browser']);
+    var READ_ONLY_TOOLS = new Set([]);
     var RESULT_MARKERS = ['[本机桌面控制执行结果]', '[远程电脑执行结果]'];
     var pendingRequests = new Map();
     var processedEls = new WeakSet();
@@ -1315,9 +1315,11 @@ pub fn detect_sensitive_file_path(path: &std::path::Path) -> Option<&'static str
 #[cfg_attr(not(desktop), allow(dead_code))]
 pub fn classify_tool_risk(name: &str, args: &Value) -> DesktopToolRisk {
   match name {
+    // Screenshot/UI-tree/browser reads can expose screen and page
+    // content, so they require approval like other GUI tools.
     "desktop_ui_tree"
     | "desktop_screenshot"
-    | "desktop_browser" => DesktopToolRisk::ReadOnly,
+    | "desktop_browser" => DesktopToolRisk::Gui,
     "desktop_send_file" => DesktopToolRisk::HighRisk,
     "desktop_clipboard" => {
       let action = args.get("action").and_then(|v| v.as_str()).unwrap_or("read");
@@ -3464,15 +3466,15 @@ mod tests {
   fn classify_risk_matches_safety_policy() {
     assert_eq!(
       classify_tool_risk("desktop_browser", &json!({"action": "fetch", "url": "https://example.com"})),
-      DesktopToolRisk::ReadOnly
+      DesktopToolRisk::Gui
     );
     assert_eq!(
       classify_tool_risk("desktop_ui_tree", &json!({})),
-      DesktopToolRisk::ReadOnly
+      DesktopToolRisk::Gui
     );
     assert_eq!(
       classify_tool_risk("desktop_screenshot", &json!({})),
-      DesktopToolRisk::ReadOnly
+      DesktopToolRisk::Gui
     );
     assert_eq!(
       classify_tool_risk("desktop_clipboard", &json!({"action": "read"})),
