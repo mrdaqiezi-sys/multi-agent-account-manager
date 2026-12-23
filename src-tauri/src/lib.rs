@@ -2504,6 +2504,7 @@ async fn start_lan_sync_share(
   include_proxy: Option<bool>,
   account_keys: Option<Vec<String>>,
   include_full_config: Option<bool>,
+  embed_code_in_qr: Option<bool>,
 ) -> Result<LanSyncShareInfo, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以开启局域网同步".to_string());
@@ -2515,6 +2516,7 @@ async fn start_lan_sync_share(
       include_proxy.unwrap_or(false),
       account_keys,
       include_full_config.unwrap_or(false),
+      embed_code_in_qr.unwrap_or(false),
     )
     .await
 }

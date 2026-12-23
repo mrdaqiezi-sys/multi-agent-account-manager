@@ -1953,6 +1953,7 @@ impl SessionManager {
     include_proxy: bool,
     account_keys: Option<Vec<String>>,
     include_full_config: bool,
+    embed_code_in_qr: bool,
   ) -> Result<crate::sync_bundle::LanSyncShareInfo, String> {
     #[cfg(target_os = "android")]
     if !crate::platform::mobile::ensure_local_network_permission(app).await? {
@@ -1977,7 +1978,9 @@ impl SessionManager {
       .await?;
     let account_count = payload.accounts.len();
     let encrypted = Self::encrypt_sync_bundle_async(payload, pass.clone()).await?;
-    let started = crate::sync_bundle::spawn_lan_sync_server(encrypted, pass.clone(), 1, 180).await?;
+    let started =
+      crate::sync_bundle::spawn_lan_sync_server(encrypted, pass.clone(), 1, 180, embed_code_in_qr)
+        .await?;
 
     {
       let mut locked = self.inner.lock().await;

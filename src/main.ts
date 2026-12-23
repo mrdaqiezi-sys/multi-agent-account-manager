@@ -688,6 +688,14 @@ type ModalMode =
   | {
       kind: "sync";
       tab: "lan" | "webdav" | "file";
+      // v0.9.15 simple sync (default view): one-tap code/QR, no server
+      // address or passphrase to fill in. Advanced modes fold away.
+      simpleCodeDraft: string;
+      simpleBusy?: boolean;
+      simplePullBusy?: boolean;
+      simpleLastSyncAtMs?: number | null;
+      simpleRelayUrl: string;
+      advancedOpen: boolean;
       includeProxy: boolean;
       includeFullConfig: boolean;
       selectedAccountKeys: string[];
@@ -2800,7 +2808,7 @@ const DESKTOP_SOCIAL_SWITCH_MODE_KEY = "maam_desktop_social_switch_mode_v1";
 const DESKTOP_SOCIAL_ENABLED_KEY = "maam_desktop_social_enabled_v1";
 const SYNC_INCLUDE_PROXY_KEY = "maam_sync_include_proxy";
 const SYNC_INCLUDE_FULL_CONFIG_KEY = "maam_sync_include_full_config_v1";
-const DESKTOP_RAIL_DEFAULT_W = 60;
+const DESKTOP_RAIL_DEFAULT_W = 62;
 const DESKTOP_RAIL_MIN_W = 52;
 const DESKTOP_RAIL_MAX_W = 124;
 const DESKTOP_RAIL_COLLAPSE_THRESHOLD = 36;
@@ -3042,7 +3050,11 @@ function saveDesktopSidebarLayout(): void {
 }
 
 function getEffectiveRailWidth(): number {
-  return desktopSidebarLayout.railVisible ? 62 : 0;
+  if (!desktopSidebarLayout.railVisible) return 0;
+  return Math.max(
+    DESKTOP_RAIL_MIN_W,
+    Math.min(DESKTOP_RAIL_MAX_W, Math.round(desktopSidebarLayout.railWidth) || DESKTOP_RAIL_DEFAULT_W)
+  );
 }
 
 function getEffectiveListWidth(): number {
@@ -5979,6 +5991,7 @@ function renderDesktopLeftRail(state: ManagerSnapshot): string {
           ${state.globalShortcutError || updateState.result?.hasUpdate ? `<span class="warn-dot" aria-hidden="true"></span>` : ""}
         </button>
       </div>
+      <div id="wx-rail-resizer" class="wx-col-resizer wx-rail-resizer" title="${tHtml("拖拽缩放左侧栏宽度（双击恢复默认，拖至最左收起）")}"></div>
     </aside>
   `;
 }
@@ -7108,7 +7121,7 @@ function renderDesktopMiddleColumn(state: ManagerSnapshot, provider: ProviderInf
         ${bodyHtml}
       </div>
       ${renderDesktopSidebarSponsorZone()}
-      <div id="wx-list-resizer" class="wx-col-resizer wx-list-resizer" title="${tHtml("拖拽缩放账号列表宽度（双击恢复默认，拖至最左收起）")}"></div>
+      <div id="wx-list-resizer" class="wx-col-resizer wx-list-resizer" title="${tHtml("拖拽调整侧边栏与聊天区宽度（双击恢复默认，拖至最左收起）")}"></div>
     </section>
   `;
 }
@@ -10167,7 +10180,9 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         modal.cloudConfigQrBusy ||
         modal.cloudConfigImportBusy ||
         modal.fileExportBusy ||
-        modal.fileImportBusy
+        modal.fileImportBusy ||
+        modal.simpleBusy ||
+        modal.simplePullBusy
     );
     const shareInfo = modal.lanShareInfo;
     const isRelayActive = shareInfo?.mode === "relay";
@@ -10644,6 +10659,62 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             </div>
           </div>
         `;
+
+    // ---- v0.9.15 simple sync: 开启同步 / 同步码 / 立即同步 / 状态 ----
+    const simpleCode = shareInfo
+      ? shareInfo.mode === "relay" || shareInfo.syncUri.includes("#")
+        ? shareInfo.syncUri
+        : `${shareInfo.syncUri}#${shareInfo.passphrase}`
+      : "";
+    const simpleStatus = shareInfo
+      ? Date.now() > shareInfo.expiresAtMs
+        ? t("同步码已过期，请点「立即同步」重新生成")
+        : t("等待对方拉取（同步码约 3 分钟内有效）")
+      : summary
+        ? t("已同步 · {0}", formatLocalDateTime(modal.simpleLastSyncAtMs ?? Date.now()))
+        : modal.simpleLastSyncAtMs
+          ? t("已同步 · {0}", formatLocalDateTime(modal.simpleLastSyncAtMs))
+          : t("未开启");
+    const simpleHtml = `
+          <div class="sync-section sync-simple">
+            <div class="sync-simple-head">
+              <span class="sync-section-title">${tHtml("简单同步")}</span>
+              <span class="sync-simple-status ${shareInfo ? "waiting" : summary || modal.simpleLastSyncAtMs ? "done" : ""}">${escapeHtml(simpleStatus)}</span>
+            </div>
+            <div class="modal-hint">${modal.simpleRelayUrl ? tHtml("已配置自建中转：将自动优先跨网加密中转，失败自动回退局域网直连，无需再填任何地址或口令。") : tHtml("两台设备连同一 WiFi 即可：本机点「开启同步」，另一台扫码或粘贴同步码点「立即同步」。数据端到端加密、局域网直连，不经过任何服务器；不在同一网络时展开下方「高级设置」配置中转 / WebDAV。")}</div>
+            ${
+              shareInfo
+                ? `
+              <div class="sync-qr-wrap">
+                <div class="sync-qr-box">${shareInfo.qrSvg}</div>
+                <div class="modal-hint">${tHtml("打包 {0} 个账号（含 {1} 个登录态）· 约 3 分钟内有效 · 拉取后自动失效", shareInfo.accountCount, shareInfo.cookieAccountCount)}</div>
+                <div class="sync-inline-row sync-simple-code-row">
+                  <input id="sync-simple-code-out" class="modal-input" readonly value="${escapeHtml(simpleCode)}" autocomplete="off" spellcheck="false" />
+                  <button id="sync-simple-copy-btn" class="btn" type="button">${tHtml("复制同步码")}</button>
+                </div>
+                <div class="sync-ops-row">
+                  <button id="sync-simple-start-btn" class="btn primary" type="button" ${busyAny ? "disabled" : ""}>${modal.simpleBusy ? t("生成中...") : t("立即同步（重新生成）")}</button>
+                  <button id="sync-simple-stop-btn" class="mini-btn danger-btn" type="button">${tHtml("停止")}</button>
+                </div>
+              </div>
+            `
+                : `
+              <button id="sync-simple-start-btn" class="btn primary sync-simple-start" type="button" ${busyAny ? "disabled" : ""}>${modal.simpleBusy ? t("开启中...") : t("开启同步")}</button>
+            `
+            }
+            <div class="sync-simple-divider"><span>${tHtml("接收另一台设备的数据")}</span></div>
+            ${
+              isMobilePlatform(state.platform)
+                ? `<button id="sync-simple-scan-btn" class="btn primary sync-scan-btn" type="button" ${busyAny ? "disabled" : ""}>${ICON_QR_SCAN}<span>${modal.simplePullBusy ? t("正在识别并同步...") : t("扫码同步")}</span></button>`
+                : ""
+            }
+            <div class="sync-inline-row">
+              <input id="sync-simple-code-input" class="modal-input" maxlength="1024" placeholder="${tHtml("粘贴另一台设备的同步码")}" value="${escapeHtml(modal.simpleCodeDraft)}" autocomplete="off" spellcheck="false" ${busyAny ? "disabled" : ""} />
+              <button id="sync-simple-pull-btn" class="btn primary" type="button" ${busyAny ? "disabled" : ""}>${modal.simplePullBusy ? t("同步中...") : t("立即同步")}</button>
+            </div>
+            <div class="sync-privacy-note">${tHtml("同步码即一次性密钥（端到端加密，服务器 / 中转只见密文）：请勿外泄、勿截图转发，用完即失效。")}</div>
+          </div>
+        `;
     return `
       <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
         <div class="modal-card sync-modal-card">
@@ -10651,6 +10722,9 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             <div class="modal-title">${tHtml("多端加密同步")}</div>
             <button id="sync-close-x-btn" class="ghost-icon-btn modal-close-x" type="button" aria-label="${tHtml("关闭")}" title="${tHtml("关闭")}" ${busyAny ? "disabled" : ""}>${ICON_WIN_CLOSE}</button>
           </div>
+          ${simpleHtml}
+          <details id="sync-advanced" class="sync-advanced" ${modal.advancedOpen ? "open" : ""}>
+            <summary class="sync-advanced-summary">${tHtml("高级设置（云端自动同步 / WebDAV / 自建服务 / 加密备份文件）")}</summary>
           <div class="sync-tabs">
             <button id="sync-tab-lan" class="sync-tab-btn ${modal.tab === "lan" ? "active" : ""}" type="button" ${busyAny ? "disabled" : ""}>${tHtml("扫码 / 局域网")}</button>
             <button id="sync-tab-webdav" class="sync-tab-btn ${modal.tab === "webdav" ? "active" : ""}" type="button" ${busyAny ? "disabled" : ""}>${tHtml("云端自动同步")}</button>
@@ -10666,6 +10740,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           </label>
           ${syncAccountPickerHtml}
           ${tabBody}
+          </details>
           ${
             summary
               ? `<div class="sync-summary-box">${tHtml("同步成功：新增 {0} 个账号，更新 {1} 个账号，写入 {2} 个登录态{3}{4}{5}{6}", summary.addedAccounts, summary.updatedAccounts, summary.importedCookieAccounts, summary.mergedGroups > 0 ? t("，合并 {0} 个群聊", summary.mergedGroups) : "", (summary.mergedProxyPools ?? 0) > 0 ? t("，合并 {0} 个代理池", summary.mergedProxyPools ?? 0) : "", summary.restoredAppConfig ? t("，已恢复全量配置{0}", (summary.mergedMcpServers ?? 0) > 0 ? t("（含 {0} 个 MCP）", summary.mergedMcpServers ?? 0) : "") : "", summary.skippedCookieAccounts > 0 ? t("（{0} 个 Cookie 写入跳过）", summary.skippedCookieAccounts) : "")}</div>`
@@ -19672,9 +19747,23 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       (w?.provider === "self_hosted" && (w.url?.trim() || w.authToken?.trim())) ||
         w?.autoSyncEnabled
     );
+    let simpleLastSyncAtMs: number | null = null;
+    try {
+      const rawLast = Number(localStorage.getItem("mry_simple_sync_last_at") || 0);
+      if (Number.isFinite(rawLast) && rawLast > 0) simpleLastSyncAtMs = rawLast;
+    } catch {
+    }
     await setModal({
       kind: "sync",
       tab: preferCloudTab ? "webdav" : "lan",
+      simpleCodeDraft: "",
+      simpleBusy: false,
+      simplePullBusy: false,
+      simpleLastSyncAtMs,
+      // Only a relay the user configured themselves in advanced settings;
+      // never default to the original author's relay server.
+      simpleRelayUrl: savedRelay.trim(),
+      advancedOpen: false,
       includeProxy: savedIncludeFullConfig ? true : savedIncludeProxy,
       includeFullConfig: savedIncludeFullConfig,
       selectedAccountKeys: state.accounts.map((a) => `${a.providerId}:${a.uuid}`),
@@ -20659,12 +20748,24 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const startX = ev.clientX;
       const startRail = desktopSidebarLayout.railWidth;
       const startList = desktopSidebarLayout.listWidth;
-      const handleMove = (mv: PointerEvent) => {
-        onMove(mv.clientX - startX, startRail, startList);
+      let moveRaf: number | null = null;
+      let pendingDx: number | null = null;
+      const flushMove = () => {
+        moveRaf = null;
+        if (pendingDx === null) return;
+        const dx = pendingDx;
+        pendingDx = null;
+        onMove(dx, startRail, startList);
         applyDesktopSidebarDom(false);
         syncDesktopLeftPaneWidthToBackend(false);
       };
+      const handleMove = (mv: PointerEvent) => {
+        pendingDx = mv.clientX - startX;
+        if (moveRaf === null) moveRaf = requestAnimationFrame(flushMove);
+      };
       const handleUp = () => {
+        if (moveRaf !== null) cancelAnimationFrame(moveRaf);
+        flushMove();
         el.classList.remove("dragging");
         document.body.classList.remove("wx-col-resizing");
         el.removeEventListener("pointermove", handleMove);
@@ -24766,6 +24867,180 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       if (modal !== cur) return;
       cur.error = t("读取备份文件失败: {0}", String(err));
       render();
+    }
+  });
+
+
+  // ---- v0.9.15 simple sync handlers ----
+  document.querySelector<HTMLDetailsElement>("#sync-advanced")?.addEventListener("toggle", (ev) => {
+    if (modal.kind !== "sync") return;
+    modal.advancedOpen = Boolean((ev.currentTarget as HTMLDetailsElement).open);
+  });
+
+  document.querySelector<HTMLInputElement>("#sync-simple-code-input")?.addEventListener("input", (ev) => {
+    if (modal.kind !== "sync") return;
+    modal.simpleCodeDraft = (ev.currentTarget as HTMLInputElement).value;
+    modal.error = undefined;
+  });
+
+  const startSimpleSync = async () => {
+    const cur = modal;
+    if (cur.kind !== "sync" || cur.simpleBusy) return;
+    if ((snapshot?.accounts.length ?? 0) > 0 && cur.selectedAccountKeys.length === 0) {
+      cur.error = t("请至少选择一个要同步的账号");
+      render();
+      return;
+    }
+    cur.simpleBusy = true;
+    cur.error = undefined;
+    cur.copyHint = undefined;
+    render();
+    try {
+      let info: LanSyncShareInfo | null = null;
+      // Auto-pick channel: user-configured relay first (cross-network,
+      // ciphertext only), LAN direct as fallback / default. Never sends
+      // data to the original author's relay by default.
+      if (cur.simpleRelayUrl) {
+        try {
+          info = await invoke<LanSyncShareInfo>("start_relay_sync_share", {
+            relayUrl: cur.simpleRelayUrl,
+            includeProxy: cur.includeProxy,
+            accountKeys: cur.selectedAccountKeys,
+            includeFullConfig: cur.includeFullConfig,
+          });
+        } catch {
+          info = null;
+        }
+      }
+      if (!info) {
+        info = await invoke<LanSyncShareInfo>("start_lan_sync_share", {
+          passphrase: null,
+          includeProxy: cur.includeProxy,
+          accountKeys: cur.selectedAccountKeys,
+          includeFullConfig: cur.includeFullConfig,
+          embedCodeInQr: true,
+        });
+      }
+      if (modal === cur) {
+        cur.lanShareInfo = info;
+        cur.copyHint =
+          info.mode === "relay"
+            ? t("已通过自建中转生成同步码（密文暂存约 3 分钟），另一台设备扫码或粘贴同步码即可")
+            : t("已生成同步码：另一台设备连同一 WiFi 后扫码或粘贴同步码即可");
+      }
+    } catch (err) {
+      if (modal === cur) cur.error = String(err);
+    } finally {
+      if (modal === cur) {
+        cur.simpleBusy = false;
+        render();
+      }
+    }
+  };
+  document.querySelector("#sync-simple-start-btn")?.addEventListener("click", () => {
+    void startSimpleSync();
+  });
+
+  document.querySelector("#sync-simple-stop-btn")?.addEventListener("click", async () => {
+    const cur = modal;
+    if (cur.kind !== "sync") return;
+    await invoke("stop_lan_sync_share").catch(() => {});
+    if (modal === cur) {
+      cur.lanShareInfo = null;
+      cur.copyHint = undefined;
+      render();
+    }
+  });
+
+  document.querySelector("#sync-simple-copy-btn")?.addEventListener("click", async () => {
+    const cur = modal;
+    if (cur.kind !== "sync" || !cur.lanShareInfo) return;
+    const code =
+      cur.lanShareInfo.mode === "relay" || cur.lanShareInfo.syncUri.includes("#")
+        ? cur.lanShareInfo.syncUri
+        : `${cur.lanShareInfo.syncUri}#${cur.lanShareInfo.passphrase}`;
+    try {
+      await navigator.clipboard.writeText(code);
+      cur.copyHint = t("已复制同步码（即一次性密钥，请勿外泄）");
+    } catch {
+      cur.copyHint = t("复制失败，请长按 / 全选同步码手动复制");
+    }
+    render();
+  });
+
+  const pullSimpleSync = async (rawCode: string) => {
+    const cur = modal;
+    if (cur.kind !== "sync" || cur.simplePullBusy) return;
+    const code = rawCode.trim();
+    if (!code) {
+      cur.error = t("请先粘贴另一台设备的同步码，或扫码同步");
+      render();
+      return;
+    }
+    if (code.startsWith("maam-cloud-cfg://")) {
+      await applyCloudConfigUri(cur, code);
+      return;
+    }
+    cur.simplePullBusy = true;
+    cur.error = undefined;
+    cur.copyHint = undefined;
+    cur.importSummary = null;
+    render();
+    try {
+      const res = await invoke<ImportSyncBundleResponse>("pull_lan_sync_share", {
+        address: code,
+        passphrase: "",
+        includeProxy: cur.includeProxy,
+        includeFullConfig: cur.includeFullConfig,
+      });
+      snapshot = res.snapshot;
+      syncViewModeFromSnapshot(snapshot);
+      if (modal === cur) {
+        cur.importSummary = res.summary;
+        cur.simpleLastSyncAtMs = Date.now();
+        try {
+          localStorage.setItem("mry_simple_sync_last_at", String(cur.simpleLastSyncAtMs));
+        } catch {
+        }
+      }
+    } catch (err) {
+      if (modal === cur) cur.error = String(err);
+    } finally {
+      if (modal === cur) {
+        cur.simplePullBusy = false;
+        render();
+      }
+    }
+  };
+  document.querySelector("#sync-simple-pull-btn")?.addEventListener("click", () => {
+    if (modal.kind !== "sync") return;
+    void pullSimpleSync(modal.simpleCodeDraft);
+  });
+
+  document.querySelector("#sync-simple-scan-btn")?.addEventListener("click", async () => {
+    const cur = modal;
+    if (cur.kind !== "sync" || cur.simplePullBusy) return;
+    cur.simplePullBusy = true;
+    cur.error = undefined;
+    render();
+    try {
+      const scanned = await invoke<ScanQrResult>("scan_sync_qr_code");
+      if (modal !== cur || scanned.cancelled) return;
+      const raw = (scanned.content || "").trim();
+      if (!raw) {
+        cur.error = t("未识别到有效的同步二维码内容");
+        return;
+      }
+      cur.simpleCodeDraft = raw;
+      cur.simplePullBusy = false;
+      await pullSimpleSync(raw);
+    } catch (err) {
+      if (modal === cur) cur.error = String(err);
+    } finally {
+      if (modal === cur) {
+        cur.simplePullBusy = false;
+        render();
+      }
     }
   });
 

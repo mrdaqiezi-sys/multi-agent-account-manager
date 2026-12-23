@@ -838,6 +838,7 @@ pub async fn spawn_lan_sync_server(
   passphrase: String,
   max_downloads: usize,
   ttl_secs: u64,
+  embed_passphrase_in_qr: bool,
 ) -> Result<LanServerStarted, String> {
   if passphrase.trim().chars().count() < 16 {
     return Err("局域网同步一次性码至少需要 16 个字符，请使用自动生成的高熵码".to_string());
@@ -852,10 +853,18 @@ pub async fn spawn_lan_sync_server(
   let ip = detect_lan_ipv4()
     .ok_or_else(|| "未检测到可用的局域网 IPv4 地址，请确认设备已连接 Wi-Fi 或局域网".to_string())?;
   let address = format!("{ip}:{port}");
-  // QR/sync string carries only the address; the passphrase is shown
-  // separately on the sender screen and typed on the receiver, so a
-  // photographed QR alone cannot fetch the bundle.
-  let sync_uri = format!("maam-sync://{address}");
+  // Advanced mode: QR/sync string carries only the address; the passphrase
+  // is shown separately and typed on the receiver, so a photographed QR
+  // alone cannot fetch the bundle. Simple mode (embed_passphrase_in_qr)
+  // deliberately makes the sync code itself the one-time key: the full
+  // code incl. passphrase rides in the QR/fragment for one-scan pairing,
+  // and the UI warns never to share it. Either way the bundle stays
+  // AES-256-GCM encrypted and the code expires with the share window.
+  let sync_uri = if embed_passphrase_in_qr {
+    format!("maam-sync://{address}#{passphrase}")
+  } else {
+    format!("maam-sync://{address}")
+  };
   let qr_svg = render_qr_svg(&sync_uri)?;
   let expected_token = derive_lan_token(port, &passphrase);
   let expires_at_ms = now_ms() + ttl_secs.saturating_mul(1000);
