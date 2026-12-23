@@ -871,6 +871,19 @@ type ModalMode =
       newAssignee: string;
     }
   | {
+      // Server control panel: visible/controllable only with an active
+      // Mr.Y Labs local session. Real backend is NOT connected yet; the
+      // panel must say so and never simulate server state or actions.
+      kind: "server-control";
+      endpointName: string;
+      endpointUrl: string;
+      tokenDraft: string; // in-memory only, never persisted/shown plain
+      pendingAction: string;
+      confirmText: string;
+      confirmChecked: boolean;
+      hint?: string;
+    }
+  | {
       kind: "account";
       authTab: "login" | "register";
       username: string;
@@ -6140,6 +6153,7 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
           <button class="lg-topbar-chip ${desktopTab === "pools" ? "active" : ""}" data-desktop-tab="pools" type="button">${tHtml("代理池")}</button>
           <button class="lg-topbar-chip ${desktopTab === "notes" ? "active" : ""}" data-desktop-tab="notes" type="button">${tHtml("笔记本")}</button>
           <button id="open-dispatch-btn" class="lg-topbar-chip ${modal.kind === "dispatch" ? "active" : ""}" type="button" title="${tHtml("AI 调度台：席位 / 任务 / 进度")}">${tHtml("调度台")}</button>
+          ${loadMrySession() ? `<button id="open-server-control-btn" class="lg-topbar-chip ${modal.kind === "server-control" ? "active" : ""}" type="button" title="${tHtml("服务器控制面板（需登录 Mr.Y Labs 账号）")}">${tHtml("服务器")}</button>` : ""}
           ${extTabsHtml}
           ${renderSponsorsTopbarChip()}
           ${renderWelfareTopbarChip()}
@@ -14091,6 +14105,80 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                 </div>
                 <div class="dispatch-progress-track"><div class="dispatch-progress-fill" style="width:${task.progress}%"></div></div>
               </div>`).join("") : `<div class="modal-hint">${tHtml("暂无任务，在上方新建")}</div>`}
+          </div>
+          <div class="modal-footer"><button id="modal-cancel-btn" class="btn primary" type="button">${tHtml("关闭")}</button></div>
+        </div>
+      </div>`;
+  }
+
+  if (modal.kind === "server-control") {
+    const m = modal;
+    const session = loadMrySession();
+    if (!session) {
+      // Unauthorised: panel content is not visible or controllable.
+      return `
+      <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
+        <div class="modal-card dispatch-card">
+          <div class="modal-title">${tHtml("服务器控制面板")}</div>
+          <div class="modal-desc">${tHtml("未授权：请先登录 Mr.Y Labs 本机账号后再打开服务器控制面板。")}</div>
+          <div class="modal-footer"><button id="modal-cancel-btn" class="btn primary" type="button">${tHtml("关闭")}</button></div>
+        </div>
+      </div>`;
+    }
+    let audit: Array<{ atMs: number; action: string; result: string }> = [];
+    try {
+      const raw = JSON.parse(localStorage.getItem("mrylabs.serverAudit.v1") || "[]");
+      if (Array.isArray(raw)) audit = raw.filter((x) => x && x.action);
+    } catch {
+    }
+    const actions: Array<[string, string, boolean]> = [
+      ["status", t("刷新状态"), false],
+      ["logs", t("查看日志"), false],
+      ["restart-service", t("重启服务"), true],
+      ["reboot", t("重启服务器"), true],
+      ["shutdown", t("关机"), true],
+      ["exec", t("执行命令"), true],
+    ];
+    const pendingLabel = actions.find(([id]) => id === m.pendingAction)?.[1] || "";
+    return `
+      <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
+        <div class="modal-card dispatch-card">
+          <div class="modal-title">${tHtml("服务器控制面板")}</div>
+          <div class="modal-desc">${tHtml("操作者：{0}（本机账号已登录）", escapeHtml(session.username))}</div>
+          <div class="update-error-box" role="alert">${tHtml("真实后端未接通：本面板不显示模拟的电源 / 资源 / 日志数据，任何动作都不会真正执行。接通 Altare / 调度台服务器后端并完成审批链后才可控制。")}</div>
+          <div class="account-section-title">${tHtml("服务器（未接通）")}</div>
+          <div class="dispatch-seats">
+            <span class="dispatch-seat"><span class="dispatch-dot"></span>${escapeHtml(m.endpointName || t("未命名服务器"))}<em>${tHtml("未接通")}</em></span>
+            <span class="modal-hint">${tHtml("CPU — · 内存 — · 磁盘 — · 电源 —（无真实数据，不模拟）")}</span>
+          </div>
+          <div class="account-section-title">${tHtml("后端配置")}</div>
+          <div class="dispatch-new-row">
+            <input id="server-name-input" class="modal-input" maxlength="60" placeholder="${tHtml("服务器名称")}" value="${escapeHtml(m.endpointName)}" />
+            <input id="server-url-input" class="modal-input" maxlength="260" placeholder="${tHtml("后端地址 https://…")}" value="${escapeHtml(m.endpointUrl)}" autocomplete="off" spellcheck="false" />
+          </div>
+          <div class="dispatch-new-row">
+            <input id="server-token-input" class="modal-input" type="password" maxlength="512" placeholder="${tHtml("访问凭据（仅本次会话内存，不保存、不明文显示）")}" value="${escapeHtml(m.tokenDraft)}" autocomplete="off" />
+            <button id="server-save-config-btn" class="btn" type="button">${tHtml("保存名称/地址")}</button>
+          </div>
+          <div class="account-section-title">${tHtml("动作")}</div>
+          <div class="dispatch-seats">
+            ${actions.map(([id, label, high]) => `<button class="mini-btn ${high ? "danger" : ""}" data-server-action="${id}" type="button">${escapeHtml(label)}${high ? tHtml("（高风险）") : ""}</button>`).join("")}
+          </div>
+          ${m.pendingAction ? `
+          <div class="sync-section">
+            <div class="sync-section-title">${tHtml("二次确认：{0}", escapeHtml(pendingLabel))}</div>
+            <div class="modal-hint">${tHtml("高风险动作需二次确认并经审批。当前真实后端未接通，确认后只会写入审计记录，不会执行。请输入「确认执行」并勾选审批确认。")}</div>
+            <label class="sync-relay-toggle"><input id="server-confirm-check" type="checkbox" ${m.confirmChecked ? "checked" : ""} /><span>${tHtml("已获得审批 / 本人确认承担该动作后果")}</span></label>
+            <div class="dispatch-new-row">
+              <input id="server-confirm-text" class="modal-input" maxlength="20" placeholder="${tHtml("输入：确认执行")}" value="${escapeHtml(m.confirmText)}" autocomplete="off" />
+              <button id="server-confirm-btn" class="btn primary" type="button">${tHtml("确认")}</button>
+              <button id="server-confirm-cancel-btn" class="btn" type="button">${tHtml("取消")}</button>
+            </div>
+          </div>` : ""}
+          ${m.hint ? `<div class="update-hint-box">${escapeHtml(m.hint)}</div>` : ""}
+          <div class="account-section-title">${tHtml("审计记录（本机）")}</div>
+          <div class="dispatch-task-list">
+            ${audit.length ? audit.slice(0, 20).map((a) => `<div class="dispatch-task"><div class="dispatch-task-head"><strong>${escapeHtml(a.action)}</strong><span class="dispatch-task-meta">${escapeHtml(new Date(a.atMs).toLocaleString())} · ${escapeHtml(a.result)}</span></div></div>`).join("") : `<div class="modal-hint">${tHtml("暂无审计记录")}</div>`}
           </div>
           <div class="modal-footer"><button id="modal-cancel-btn" class="btn primary" type="button">${tHtml("关闭")}</button></div>
         </div>
@@ -23492,6 +23580,95 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         saveDispatchTasks(loadDispatchTasks().filter((x) => x.id !== btn.dataset.dispatchDel));
         render();
       });
+    });
+  }
+
+
+  document.querySelector("#open-server-control-btn")?.addEventListener("click", () => {
+    if (modal.kind !== "none" || !loadMrySession()) return;
+    let name = "";
+    let url = "";
+    try {
+      const cfg = JSON.parse(localStorage.getItem("mrylabs.serverEndpoint.v1") || "{}");
+      name = String(cfg.name || "");
+      url = String(cfg.url || "");
+    } catch {
+    }
+    void setModal({
+      kind: "server-control",
+      endpointName: name,
+      endpointUrl: url,
+      tokenDraft: "",
+      pendingAction: "",
+      confirmText: "",
+      confirmChecked: false,
+    });
+  });
+
+  if (modal.kind === "server-control") {
+    const cur = modal;
+    const bind = (sel: string, set: (v: string) => void) => {
+      document.querySelector<HTMLInputElement>(sel)?.addEventListener("input", (ev) => {
+        set((ev.currentTarget as HTMLInputElement).value);
+      });
+    };
+    bind("#server-name-input", (v) => { cur.endpointName = v; });
+    bind("#server-url-input", (v) => { cur.endpointUrl = v; });
+    bind("#server-token-input", (v) => { cur.tokenDraft = v; });
+    bind("#server-confirm-text", (v) => { cur.confirmText = v; });
+    document.querySelector<HTMLInputElement>("#server-confirm-check")?.addEventListener("change", (ev) => {
+      cur.confirmChecked = Boolean((ev.currentTarget as HTMLInputElement).checked);
+    });
+    document.querySelector("#server-save-config-btn")?.addEventListener("click", () => {
+      // Only non-secret name/address persist; the token stays in memory.
+      try {
+        localStorage.setItem(
+          "mrylabs.serverEndpoint.v1",
+          JSON.stringify({ name: cur.endpointName.trim(), url: cur.endpointUrl.trim() })
+        );
+      } catch {
+      }
+      cur.hint = t("已保存服务器名称/地址（凭据未保存）。真实后端未接通，仍不可控制。");
+      render();
+    });
+    document.querySelectorAll<HTMLButtonElement>("[data-server-action]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (!loadMrySession()) return;
+        cur.pendingAction = btn.dataset.serverAction || "";
+        cur.confirmText = "";
+        cur.confirmChecked = false;
+        cur.hint = undefined;
+        render();
+      });
+    });
+    document.querySelector("#server-confirm-cancel-btn")?.addEventListener("click", () => {
+      cur.pendingAction = "";
+      render();
+    });
+    document.querySelector("#server-confirm-btn")?.addEventListener("click", () => {
+      if (!loadMrySession() || !cur.pendingAction) return;
+      if (!cur.confirmChecked || cur.confirmText.trim() !== "确认执行") {
+        cur.hint = t("二次确认未完成：请勾选审批确认并输入「确认执行」。");
+        render();
+        return;
+      }
+      // Backend not connected: record audit, execute nothing, never fake it.
+      try {
+        const raw = JSON.parse(localStorage.getItem("mrylabs.serverAudit.v1") || "[]");
+        const audit = Array.isArray(raw) ? raw : [];
+        audit.unshift({
+          atMs: Date.now(),
+          action: cur.pendingAction,
+          result: t("未执行：真实后端未接通"),
+        });
+        localStorage.setItem("mrylabs.serverAudit.v1", JSON.stringify(audit.slice(0, 100)));
+      } catch {
+      }
+      cur.hint = t("已记录审计：真实后端未接通，该动作未执行（不模拟冒充）。");
+      cur.pendingAction = "";
+      cur.confirmText = "";
+      cur.confirmChecked = false;
+      render();
     });
   }
 
