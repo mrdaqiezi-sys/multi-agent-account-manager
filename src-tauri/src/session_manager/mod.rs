@@ -2308,14 +2308,11 @@ impl SessionManager {
     // or unread) for it; other conversations still notify. This applies
     // regardless of the only-when-background setting.
     let _ = only_when_background;
-    if cfg!(desktop) && self.main_window_focused.load(Ordering::SeqCst) && is_same_chat {
+    if self.main_window_focused.load(Ordering::SeqCst) && is_same_chat {
       return;
     }
 
-    #[cfg(desktop)]
     let window_focused = self.main_window_focused.load(Ordering::SeqCst);
-    #[cfg(not(desktop))]
-    let window_focused = false;
 
     let payload = AiReplyNotificationPayload {
       kind: kind.to_string(),

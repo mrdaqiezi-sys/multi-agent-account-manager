@@ -32632,14 +32632,19 @@ async function bootstrap(): Promise<void> {
     withBootTimeout(
       listen<AiReplyNotificationPayload>("ai-reply-notify", (event) => {
     const p = event.payload;
-    const isFocused = Boolean(p.windowFocused) || document.hasFocus();
+    const isMobileNotify = Boolean(snapshot && isMobilePlatform(snapshot.platform));
+    // Android: document.hasFocus() is unreliable under the account webview
+    // overlay; foreground = page visible. Desktop keeps window focus.
+    const isFocused = isMobileNotify
+      ? document.visibilityState === "visible"
+      : Boolean(p.windowFocused) || document.hasFocus();
     const viewingSameGroup = Boolean(
       snapshot &&
         p.kind === "group" &&
         p.groupId &&
         viewMode === "groups" &&
         snapshot.activeGroupId === p.groupId &&
-        (!isMobilePlatform(snapshot.platform) || !mobileGroupListOpen)
+        (!isMobileNotify || (!mobileGroupListOpen && modal.kind === "none"))
     );
     const viewingSameDirect = Boolean(
       snapshot &&
@@ -32649,7 +32654,9 @@ async function bootstrap(): Promise<void> {
         viewMode === "provider" &&
         snapshot.activeAccount?.providerId === p.providerId &&
         snapshot.activeAccount?.uuid === p.accountUuid &&
-        (!isMobilePlatform(snapshot.platform) || modal.kind === "cue-auth")
+        (!isMobileNotify ||
+          modal.kind === "cue-auth" ||
+          (modal.kind === "none" && mobileTab === "messages"))
     );
     const extNotifyTarget: ExtensionUnreadTarget | null =
       p.kind === "group" && p.groupId
