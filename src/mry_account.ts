@@ -19,10 +19,17 @@ export interface MryAccountRecord {
   createdAtMs: number;
 }
 export interface MrySession { username: string; loggedInAtMs: number }
+export interface MrySyncEvidence {
+  atMs: number;
+  channel: string;
+  note: string;
+}
 export interface MrySyncState {
   lastSyncAtMs: number | null;
-  lastSyncChannel: string; // "self_hosted" | "webdav" | "local-backup" | ""
+  lastSyncChannel: string; // "self_hosted" | "webdav" | "local-backup" | "simple-sync" | ""
   lastSyncNote: string;
+  /** Newest-first, capped. Notes must never contain secrets/sync codes. */
+  history: MrySyncEvidence[];
 }
 
 function b64(bytes: Uint8Array): string {
@@ -58,7 +65,12 @@ export function loadMryAccount(): MryAccountRecord | null {
     const raw = localStorage.getItem(ACCOUNT_KEY);
     if (!raw) return null;
     const p = JSON.parse(raw) as MryAccountRecord;
-    return p && p.username && p.saltB64 && p.hashB64 ? p : null;
+    // Reject corrupt/hostile records: a huge iteration count would hang login.
+    const iterations = Number(p?.iterations);
+    if (!p || typeof p.username !== "string" || !p.saltB64 || !p.hashB64) return null;
+    if (!Number.isFinite(iterations) || iterations < 10_000 || iterations > 2_000_000) return null;
+    if (unb64(p.saltB64).length < 8 || unb64(p.hashB64).length !== 32) return null;
+    return { ...p, iterations };
   } catch { return null; }
 }
 export function loadMrySession(): MrySession | null {
@@ -112,15 +124,54 @@ export function deleteMryAccount(): void {
     localStorage.removeItem(SESSION_KEY);
   } catch { /* ignore */ }
 }
+function sanitizeSyncEvidence(raw: unknown): MrySyncEvidence[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((x): x is MrySyncEvidence => Boolean(x) && Number.isFinite(Number((x as MrySyncEvidence).atMs)))
+    .map((x) => ({
+      atMs: Number(x.atMs),
+      channel: String(x.channel || "").slice(0, 40),
+      note: String(x.note || "").slice(0, 200),
+    }))
+    .slice(0, 20);
+}
 export function loadMrySyncState(): MrySyncState {
   try {
     const raw = localStorage.getItem(SYNC_STATE_KEY);
-    if (raw) return JSON.parse(raw) as MrySyncState;
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<MrySyncState>;
+      const history = sanitizeSyncEvidence(p.history);
+      // Migrate pre-0.9.21 records (last-sync only) into one evidence entry.
+      if (!history.length && p.lastSyncAtMs) {
+        history.push({
+          atMs: Number(p.lastSyncAtMs),
+          channel: String(p.lastSyncChannel || "").slice(0, 40),
+          note: String(p.lastSyncNote || "").slice(0, 200),
+        });
+      }
+      return {
+        lastSyncAtMs: p.lastSyncAtMs ? Number(p.lastSyncAtMs) : null,
+        lastSyncChannel: String(p.lastSyncChannel || ""),
+        lastSyncNote: String(p.lastSyncNote || ""),
+        history,
+      };
+    }
   } catch { /* ignore */ }
-  return { lastSyncAtMs: null, lastSyncChannel: "", lastSyncNote: "" };
+  return { lastSyncAtMs: null, lastSyncChannel: "", lastSyncNote: "", history: [] };
 }
 export function recordMrySync(channel: string, note: string): MrySyncState {
-  const st: MrySyncState = { lastSyncAtMs: Date.now(), lastSyncChannel: channel, lastSyncNote: note };
+  const prev = loadMrySyncState();
+  const entry: MrySyncEvidence = {
+    atMs: Date.now(),
+    channel: channel.slice(0, 40),
+    note: note.slice(0, 200),
+  };
+  const st: MrySyncState = {
+    lastSyncAtMs: entry.atMs,
+    lastSyncChannel: entry.channel,
+    lastSyncNote: entry.note,
+    history: [entry, ...prev.history].slice(0, 20),
+  };
   try { localStorage.setItem(SYNC_STATE_KEY, JSON.stringify(st)); } catch { /* ignore */ }
   return st;
 }
@@ -136,14 +187,37 @@ export interface DispatchTask {
   progress: number; // 0..100
   updatedAtMs: number;
 }
+const DISPATCH_STATUSES: DispatchTaskStatus[] = ["todo", "doing", "review", "done", "blocked"];
+export function sanitizeDispatchTasks(raw: unknown): DispatchTask[] {
+  if (!Array.isArray(raw)) return [];
+  const out: DispatchTask[] = [];
+  for (const x of raw as Array<Partial<DispatchTask>>) {
+    const title = String(x?.title || "").trim().slice(0, 120);
+    if (!x?.id || !title) continue;
+    const progress = Number(x.progress);
+    out.push({
+      id: String(x.id).slice(0, 80),
+      title,
+      assignee: String(x.assignee || "").trim().slice(0, 40),
+      status: DISPATCH_STATUSES.includes(x.status as DispatchTaskStatus)
+        ? (x.status as DispatchTaskStatus)
+        : "todo",
+      progress: Number.isFinite(progress) ? Math.max(0, Math.min(100, Math.round(progress))) : 0,
+      updatedAtMs: Number.isFinite(Number(x.updatedAtMs)) ? Number(x.updatedAtMs) : 0,
+    });
+    if (out.length >= 200) break;
+  }
+  return out;
+}
 export function loadDispatchTasks(): DispatchTask[] {
   try {
     const raw = localStorage.getItem(DISPATCH_KEY);
     if (!raw) return [];
-    const arr = JSON.parse(raw) as DispatchTask[];
-    return Array.isArray(arr) ? arr.filter((x) => x && x.id && x.title) : [];
+    return sanitizeDispatchTasks(JSON.parse(raw));
   } catch { return []; }
 }
 export function saveDispatchTasks(tasks: DispatchTask[]): void {
-  try { localStorage.setItem(DISPATCH_KEY, JSON.stringify(tasks.slice(0, 200))); } catch { /* ignore */ }
+  try {
+    localStorage.setItem(DISPATCH_KEY, JSON.stringify(sanitizeDispatchTasks(tasks)));
+  } catch { /* ignore */ }
 }

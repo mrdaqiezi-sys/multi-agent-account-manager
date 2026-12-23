@@ -6004,7 +6004,7 @@ function renderDesktopLeftRail(state: ManagerSnapshot): string {
           ${state.globalShortcutError || updateState.result?.hasUpdate ? `<span class="warn-dot" aria-hidden="true"></span>` : ""}
         </button>
       </div>
-      <div id="wx-rail-resizer" class="wx-col-resizer wx-rail-resizer" title="${tHtml("拖拽缩放左侧栏宽度（双击恢复默认，拖至最左收起）")}"></div>
+      <div id="wx-rail-resizer" class="wx-col-resizer wx-rail-resizer" role="separator" aria-orientation="vertical" tabindex="0" aria-label="${tHtml("调整左侧栏宽度（方向键微调，Home 恢复默认）")}" title="${tHtml("拖拽缩放左侧栏宽度（双击恢复默认，拖至最左收起）")}"></div>
     </aside>
   `;
 }
@@ -7135,7 +7135,7 @@ function renderDesktopMiddleColumn(state: ManagerSnapshot, provider: ProviderInf
         ${bodyHtml}
       </div>
       ${renderDesktopSidebarSponsorZone()}
-      <div id="wx-list-resizer" class="wx-col-resizer wx-list-resizer" title="${tHtml("拖拽调整侧边栏与聊天区宽度（双击恢复默认，拖至最左收起）")}"></div>
+      <div id="wx-list-resizer" class="wx-col-resizer wx-list-resizer" role="separator" aria-orientation="vertical" tabindex="0" aria-label="${tHtml("调整聊天列表宽度（方向键微调，Home 恢复默认）")}" title="${tHtml("拖拽调整侧边栏与聊天区宽度（双击恢复默认，拖至最左收起）")}"></div>
     </section>
   `;
 }
@@ -14060,10 +14060,12 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         stateLabel: presence.label,
       };
     });
+    // External API/CLI seats are only *configured* here; nothing probes them,
+    // so they must not be counted or shown as online/available.
     const extSeats = (state.externalAgents ?? []).map((e) => ({
       label: `${e.name} · API/CLI`,
-      state: "online" as const,
-      stateLabel: t("可用"),
+      state: "unknown" as const,
+      stateLabel: t("未探测"),
     }));
     const allSeats = [...seats, ...extSeats];
     const onlineCount = allSeats.filter((x) => x.state === "online").length;
@@ -14076,7 +14078,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
         <div class="modal-card dispatch-card">
           <div class="modal-title">${tHtml("AI 调度台")}</div>
-          <div class="modal-desc">${tHtml("席位 {0}/{1} 在线 · 任务 {2} 个 · 平均进度 {3}%（本机持久化）", onlineCount, allSeats.length, tasks.length, avg)}</div>
+          <div class="modal-desc">${tHtml("账号席位 {0}/{1} 在线 · 外部席位 {2} 个未探测 · 任务 {3} 个（阻塞 {4}）· 平均进度 {5}%（本机持久化，未与服务器同步）", onlineCount, seats.length, extSeats.length, tasks.length, tasks.filter((x) => x.status === "blocked").length, avg)}</div>
           <div class="dispatch-progress-track"><div class="dispatch-progress-fill" style="width:${avg}%"></div></div>
           <div class="account-section-title">${tHtml("席位")}</div>
           <div class="dispatch-seats">
@@ -14157,7 +14159,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             <input id="server-url-input" class="modal-input" maxlength="260" placeholder="${tHtml("后端地址 https://…")}" value="${escapeHtml(m.endpointUrl)}" autocomplete="off" spellcheck="false" />
           </div>
           <div class="dispatch-new-row">
-            <input id="server-token-input" class="modal-input" type="password" maxlength="512" placeholder="${tHtml("访问凭据（仅本次会话内存，不保存、不明文显示）")}" value="${escapeHtml(m.tokenDraft)}" autocomplete="off" />
+            <input id="server-token-input" class="modal-input" type="password" maxlength="512" placeholder="${m.tokenDraft ? tHtml("已输入凭据（仅本次会话内存，不回显、不保存；重新输入可替换）") : tHtml("访问凭据（仅本次会话内存，不保存、不明文显示）")}" value="" autocomplete="off" />
             <button id="server-save-config-btn" class="btn" type="button">${tHtml("保存名称/地址")}</button>
           </div>
           <div class="account-section-title">${tHtml("动作")}</div>
@@ -14248,6 +14250,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               <button id="mry-open-sync-btn" class="mini-btn primary-text" type="button">${tHtml("同步设置")}</button></div>
             <div class="account-section-sub">${escapeHtml(channelLabel)}</div>
             <div class="account-section-sub">${syncSt.lastSyncAtMs ? tHtml("上次同步：{0} · {1} · {2}", new Date(syncSt.lastSyncAtMs).toLocaleString(), syncSt.lastSyncChannel, syncSt.lastSyncNote) : tHtml("尚无同步记录。同步范围：平台账号与登录态、群聊与配置（以同步设置为准）。")}</div>
+            ${syncSt.history.length ? `<div class="account-section-sub">${tHtml("同步证据（最近 {0} 条，本机记录，不含同步码/凭据）：", Math.min(5, syncSt.history.length))}<br/>${syncSt.history.slice(0, 5).map((h) => escapeHtml(`${new Date(h.atMs).toLocaleString()} · ${h.channel} · ${h.note}`)).join("<br/>")}</div>` : ""}
             ${channel ? `<button id="mry-sync-now-btn" class="btn primary" type="button" ${m.syncBusy ? "disabled" : ""}>${m.syncBusy ? tHtml("同步中...") : tHtml("立即同步（已配置通道）")}</button>` : ""}
           </div>
           <div class="account-panel-section">
@@ -20812,6 +20815,24 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     onReset: () => void
   ) => {
     if (!el) return;
+    el.addEventListener("keydown", (ev) => {
+      if (modal.kind !== "none") return;
+      const step = ev.shiftKey ? 24 : 8;
+      if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
+        ev.preventDefault();
+        onMove(ev.key === "ArrowRight" ? step : -step, desktopSidebarLayout.railWidth, desktopSidebarLayout.listWidth);
+      } else if (ev.key === "Home") {
+        ev.preventDefault();
+        onReset();
+      } else {
+        return;
+      }
+      saveDesktopSidebarLayout();
+      applyDesktopSidebarDom(false);
+      lastSyncedDesktopLayoutKey = "";
+      syncDesktopLeftPaneWidthToBackend(true);
+      syncDrawerIfNeeded();
+    });
     el.addEventListener("dblclick", (ev) => {
       ev.preventDefault();
       ev.stopPropagation();
@@ -23619,22 +23640,53 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     document.querySelector<HTMLInputElement>("#server-confirm-check")?.addEventListener("change", (ev) => {
       cur.confirmChecked = Boolean((ev.currentTarget as HTMLInputElement).checked);
     });
+    const writeServerAudit = (action: string, result: string) => {
+      try {
+        const raw = JSON.parse(localStorage.getItem("mrylabs.serverAudit.v1") || "[]");
+        const audit = Array.isArray(raw) ? raw : [];
+        audit.unshift({ atMs: Date.now(), action, result });
+        localStorage.setItem("mrylabs.serverAudit.v1", JSON.stringify(audit.slice(0, 100)));
+      } catch {
+      }
+    };
     document.querySelector("#server-save-config-btn")?.addEventListener("click", () => {
-      // Only non-secret name/address persist; the token stays in memory.
+      // Only non-secret name/address persist; the token stays in memory and
+      // is cleared here so it cannot linger after configuring the endpoint.
+      const url = cur.endpointUrl.trim();
+      const urlOk =
+        !url ||
+        /^https:\/\/[^\s]+$/i.test(url) ||
+        /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/[^\s]*)?$/i.test(url);
+      if (!urlOk) {
+        cur.hint = t("后端地址未保存：只接受 https:// 地址（本机调试可用 http://127.0.0.1 / localhost），避免凭据经明文通道外泄。");
+        render();
+        return;
+      }
       try {
         localStorage.setItem(
           "mrylabs.serverEndpoint.v1",
-          JSON.stringify({ name: cur.endpointName.trim(), url: cur.endpointUrl.trim() })
+          JSON.stringify({ name: cur.endpointName.trim(), url })
         );
       } catch {
       }
-      cur.hint = t("已保存服务器名称/地址（凭据未保存）。真实后端未接通，仍不可控制。");
+      cur.tokenDraft = "";
+      cur.hint = t("已保存服务器名称/地址（凭据未保存、已从内存清除）。真实后端未接通，仍不可控制。");
       render();
     });
     document.querySelectorAll<HTMLButtonElement>("[data-server-action]").forEach((btn) => {
       btn.addEventListener("click", () => {
         if (!loadMrySession()) return;
-        cur.pendingAction = btn.dataset.serverAction || "";
+        const action = btn.dataset.serverAction || "";
+        // Read-only actions need no high-risk confirmation, but the backend
+        // is not connected: audit the attempt, execute nothing, fake nothing.
+        if (action === "status" || action === "logs") {
+          writeServerAudit(action === "status" ? t("刷新状态") : t("查看日志"), t("未执行：真实后端未接通"));
+          cur.pendingAction = "";
+          cur.hint = t("真实后端未接通：无真实状态/日志可显示（不模拟），已写入审计记录。");
+          render();
+          return;
+        }
+        cur.pendingAction = action;
         cur.confirmText = "";
         cur.confirmChecked = false;
         cur.hint = undefined;
@@ -23653,21 +23705,18 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         return;
       }
       // Backend not connected: record audit, execute nothing, never fake it.
-      try {
-        const raw = JSON.parse(localStorage.getItem("mrylabs.serverAudit.v1") || "[]");
-        const audit = Array.isArray(raw) ? raw : [];
-        audit.unshift({
-          atMs: Date.now(),
-          action: cur.pendingAction,
-          result: t("未执行：真实后端未接通"),
-        });
-        localStorage.setItem("mrylabs.serverAudit.v1", JSON.stringify(audit.slice(0, 100)));
-      } catch {
-      }
+      const actionLabels: Record<string, string> = {
+        "restart-service": t("重启服务"),
+        reboot: t("重启服务器"),
+        shutdown: t("关机"),
+        exec: t("执行命令"),
+      };
+      writeServerAudit(actionLabels[cur.pendingAction] || cur.pendingAction, t("未执行：真实后端未接通"));
       cur.hint = t("已记录审计：真实后端未接通，该动作未执行（不模拟冒充）。");
       cur.pendingAction = "";
       cur.confirmText = "";
       cur.confirmChecked = false;
+      cur.tokenDraft = "";
       render();
     });
   }
@@ -25175,6 +25224,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       if (modal === cur) {
         cur.importSummary = res.summary;
         cur.simpleLastSyncAtMs = Date.now();
+        recordMrySync(
+          "simple-sync",
+          t("简单同步拉取成功：新增 {0} 个账号，更新 {1} 个账号，写入 {2} 个登录态", res.summary.addedAccounts, res.summary.updatedAccounts, res.summary.importedCookieAccounts)
+        );
         try {
           localStorage.setItem("mry_simple_sync_last_at", String(cur.simpleLastSyncAtMs));
         } catch {
