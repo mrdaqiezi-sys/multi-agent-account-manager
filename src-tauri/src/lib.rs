@@ -1,6 +1,7 @@
 #[cfg(desktop)]
 mod browser_bridge;
 mod desktop_tools;
+mod dispatch;
 mod doc_extract;
 mod extensions;
 mod group_orchestrator;
@@ -22,6 +23,7 @@ mod protocol_xiaodou;
 mod providers;
 mod proxy_bridge;
 mod self_hosted_sync;
+mod server_console;
 mod session_manager;
 mod singbox_sidecar;
 mod site_adapters;
@@ -30,6 +32,14 @@ mod sync_bundle;
 mod updater;
 mod welfare;
 
+use dispatch::{
+  dispatch_comment, dispatch_create_notification, dispatch_create_task, dispatch_decide_approval,
+  dispatch_delete_task, dispatch_delete_worker, dispatch_dispatch_task, dispatch_get_board,
+  dispatch_import_board, dispatch_notification_action, dispatch_report_result,
+  dispatch_submit_approval, dispatch_summarize_approval, dispatch_update_task,
+  dispatch_upsert_daily_report, dispatch_upsert_worker, dispatch_withdraw_approval,
+};
+use server_console::server_console_request;
 use platform::ProxyTestResult;
 use session_manager::{
   CachedMediaPayload, ImportSyncBundleResponse, ManagerSnapshot, ScanQrResult, SessionManager,
@@ -3949,6 +3959,7 @@ pub fn run() {
       std::thread::spawn(move || cleanup_stale_dropped_attachments(cleanup_dir));
       let session_mgr = Arc::new(SessionManager::new(app_data_dir));
       app.manage(Arc::clone(&session_mgr));
+      app.manage(dispatch::init_store(app.handle()));
 
       #[cfg(desktop)]
       {
@@ -4410,6 +4421,24 @@ pub fn run() {
       update_relay_proxy_settings,
       fetch_subscription_nodes,
       server_control_request,
+      dispatch_get_board,
+      dispatch_upsert_worker,
+      dispatch_delete_worker,
+      dispatch_create_task,
+      dispatch_update_task,
+      dispatch_delete_task,
+      dispatch_dispatch_task,
+      dispatch_report_result,
+      dispatch_submit_approval,
+      dispatch_summarize_approval,
+      dispatch_decide_approval,
+      dispatch_withdraw_approval,
+      dispatch_comment,
+      dispatch_upsert_daily_report,
+      dispatch_create_notification,
+      dispatch_notification_action,
+      dispatch_import_board,
+      server_console_request,
       save_proxy_pool,
       rotate_account_proxy_session,
       delete_proxy_pool,

@@ -91,6 +91,7 @@ if (typeof window !== "undefined") {
   });
 }
 import "./styles.css";
+import { bindDispatchBackendPanel, loadDispatchBoard, renderDispatchBackendPanel } from "./dispatch_panel";
 import {
   deleteMryAccount, hasServerTokenEncrypted, loadDispatchTasks, loadMryAccount, loadMrySession, loadMrySyncState,
   loadServerTokenEncrypted, loginMryAccount, logoutMryAccount, recordMrySync, registerMryAccount, saveDispatchTasks,
@@ -889,6 +890,10 @@ type ModalMode =
       hint?: string;
       resultText?: string;
       busy?: boolean;
+      modeLabel?: string;
+      locked?: boolean;
+      desktopUrl?: string;
+      snapshotText?: string;
     }
   | {
       kind: "account";
@@ -14165,6 +14170,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               </div>`).join("") : `<div class="modal-hint">${tHtml("暂无任务，在上方派单")}</div>`}
             ${modal.view === "board" ? `<div class="dispatch-seats">${(Object.keys(statusLabel) as DispatchTaskStatus[]).map((st) => `<span class="dispatch-seat">${escapeHtml(statusLabel[st])}<em>${tasks.filter((x) => x.status === st).map((x) => `${escapeHtml(x.title)} ${x.progress}%`).join("；") || "—"}</em></span>`).join("")}</div>` : ""}
           </div>
+          ${renderDispatchBackendPanel()}
           <div class="modal-footer"><button id="modal-cancel-btn" class="btn primary" type="button">${tHtml("关闭")}</button></div>
         </div>
       </div>`;
@@ -14193,6 +14199,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     const actions: Array<[string, string, boolean]> = [
       ["status", t("刷新状态"), false],
       ["logs", t("查看日志"), false],
+      ["files", t("查看文件"), false],
       ["start-service", t("启动服务"), true],
       ["stop-service", t("停止服务"), true],
       ["restart-service", t("重启服务"), true],
@@ -14211,7 +14218,10 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             <span class="dispatch-seat"><span class="dispatch-dot"></span>${escapeHtml(m.endpointName || t("未命名服务器"))}<em>${m.endpointUrl ? tHtml("已配置地址") : tHtml("未配置")}</em></span>
             <span class="modal-hint">${hasServerTokenEncrypted() || m.tokenDraft ? tHtml("令牌已加密保存（本机）") : tHtml("令牌未保存")}</span>
           </div>
-          ${m.resultText ? `<textarea class="modal-input" rows="7" readonly>${escapeHtml(m.resultText)}</textarea>` : ""}
+          ${m.locked ? `<div class="update-hint-box">${tHtml("已锁门（401/403）：不展示状态数据，不回退模拟。请检查令牌后重试。")}</div>` : ""}
+          ${m.modeLabel && !m.locked ? `<div class="dispatch-seats"><span class="dispatch-seat">${tHtml("数据标注")}<em>${escapeHtml(m.modeLabel)}</em></span>${m.desktopUrl ? `<button class="mini-btn" id="server-desktop-btn" type="button">${tHtml("桌面入口（授权 HTTPS）")}</button>` : `<span class="modal-hint">${tHtml("桌面入口未启用（需后端 ready + 授权 HTTPS 无凭据）")}</span>`}</div>` : ""}
+          ${m.snapshotText && !m.locked ? `<div class="modal-hint">${tHtml("快照（只读）：{0}", escapeHtml(m.snapshotText))}</div>` : ""}
+          ${m.resultText && !m.locked ? `<textarea class="modal-input" rows="7" readonly>${escapeHtml(m.resultText)}</textarea>` : ""}
           <div class="account-section-title">${tHtml("后端配置")}</div>
           <div class="dispatch-new-row">
             <input id="server-name-input" class="modal-input" maxlength="60" placeholder="${tHtml("服务器名称")}" value="${escapeHtml(m.endpointName)}" />
@@ -14229,7 +14239,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           ${m.pendingAction ? `
           <div class="sync-section">
             <div class="sync-section-title">${tHtml("二次确认：{0}", escapeHtml(pendingLabel))}</div>
-            <div class="modal-hint">${tHtml("高风险动作需二次确认并经审批，确认后将真实调用后端并写入审计。请输入「确认执行」并勾选审批确认。")}</div>
+            <div class="modal-hint">${tHtml("二次确认：对服务器「{0}」执行「{1}」。确认后将真实调用后端并写入审计；取消不发送任何请求。请输入「确认执行」并勾选审批确认。", escapeHtml(m.endpointName || t("未命名服务器")), escapeHtml(pendingLabel))}</div>
             <label class="sync-relay-toggle"><input id="server-confirm-check" type="checkbox" ${m.confirmChecked ? "checked" : ""} /><span>${tHtml("已获得审批 / 本人确认承担该动作后果")}</span></label>
             <div class="dispatch-new-row">
               <input id="server-confirm-text" class="modal-input" maxlength="20" placeholder="${tHtml("输入：确认执行")}" value="${escapeHtml(m.confirmText)}" autocomplete="off" />
@@ -23665,7 +23675,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   }
 
   document.querySelector("#open-dispatch-btn")?.addEventListener("click", () => {
-    if (modal.kind === "none") void setModal({ kind: "dispatch", newTitle: "", newAssignee: "" });
+    if (modal.kind === "none") { void setModal({ kind: "dispatch", newTitle: "", newAssignee: "" }); void loadDispatchBoard(() => render()); }
   });
 
   if (modal.kind === "dispatch") {
@@ -23766,6 +23776,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         ...tasks.map((x) => `- [${x.status}] ${x.title} @${x.assignee || "未指派"} ${x.progress}%`)].join("\n");
       render();
     });
+    bindDispatchBackendPanel(() => render());
   }
 
 
@@ -23838,14 +23849,42 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     const callServer = async (action: string, label: string): Promise<boolean> => {
       if (!cur.endpointUrl.trim()) { cur.hint = t("请先填写后端地址并保存"); render(); return false; }
       cur.busy = true; cur.hint = undefined; render();
+      // Altare contract ops go through server_console_request (mode/lock
+      // semantics in Rust); reboot/shutdown stay on the legacy endpoint.
+      const altareOp: Record<string, string> = {
+        status: "status", logs: "logs", files: "files",
+        "start-service": "control:start", "stop-service": "control:stop",
+        "restart-service": "control:restart",
+      };
       try {
+        if (altareOp[action]) {
+          const r = await invoke<{
+            outcome: string; modeLabel: string; locked: boolean; realSuccess: boolean;
+            data: unknown; desktopUrl: string | null; snapshot: unknown; message: string;
+          }>("server_console_request", {
+            baseUrl: cur.endpointUrl.trim(), token: cur.tokenDraft.trim(),
+            op: altareOp[action], serverName: cur.endpointName.trim() || t("未命名服务器"),
+            confirmed: action.includes("service"),
+          });
+          cur.modeLabel = r.modeLabel;
+          cur.locked = r.locked;
+          cur.desktopUrl = r.desktopUrl ?? undefined;
+          cur.snapshotText = r.snapshot ? JSON.stringify(r.snapshot).slice(0, 400) : undefined;
+          cur.resultText = r.locked || r.data == null ? "" : JSON.stringify(r.data, null, 2).slice(0, 8000);
+          cur.hint = r.realSuccess
+            ? t("{0}成功（真实后端 mode=live）", label)
+            : t("{0}：{1}", label, r.message);
+          writeServerAudit(label, `${r.outcome} ${r.modeLabel}`);
+          return r.realSuccess;
+        }
         const out = await invoke<string>("server_control_request", { baseUrl: cur.endpointUrl.trim(), token: cur.tokenDraft.trim(), action });
         let pretty = out;
         try { pretty = JSON.stringify(JSON.parse(out), null, 2); } catch { /* plain text */ }
         cur.resultText = pretty.slice(0, 8000);
-        cur.hint = t("{0}成功（真实后端返回）", label);
-        writeServerAudit(label, t("已执行：后端返回成功"));
-        return true;
+        cur.modeLabel = t("mode 未确认");
+        cur.hint = t("{0}：后端已响应（mode 未确认，不报真实成功）", label);
+        writeServerAudit(label, t("已执行：后端响应，mode 未确认"));
+        return false;
       } catch (err) {
         cur.resultText = "";
         cur.hint = t("{0}失败：{1}", label, String(err));
@@ -23853,6 +23892,11 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         return false;
       } finally { cur.busy = false; render(); }
     };
+    document.querySelector("#server-desktop-btn")?.addEventListener("click", () => {
+      if (cur.desktopUrl && /^https:\/\/[^\s@]+$/i.test(cur.desktopUrl)) {
+        void invoke("open_external_url", { url: cur.desktopUrl }).catch(() => {});
+      }
+    });
     document.querySelector("#server-test-btn")?.addEventListener("click", () => { void callServer("status", t("拉取状态")); });
     document.querySelectorAll<HTMLButtonElement>("[data-server-action]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -23860,9 +23904,9 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         const action = btn.dataset.serverAction || "";
         // Read-only actions need no high-risk confirmation, but the backend
         // is not connected: audit the attempt, execute nothing, fake nothing.
-        if (action === "status" || action === "logs") {
+        if (action === "status" || action === "logs" || action === "files") {
           cur.pendingAction = "";
-          void callServer(action, action === "status" ? t("刷新状态") : t("查看日志"));
+          void callServer(action, action === "status" ? t("刷新状态") : action === "logs" ? t("查看日志") : t("查看文件"));
           return;
         }
         cur.pendingAction = action;

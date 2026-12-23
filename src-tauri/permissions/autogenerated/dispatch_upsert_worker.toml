@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dispatch-upsert-worker"
+description = "Enables the dispatch_upsert_worker command without any pre-configured scope."
+commands.allow = ["dispatch_upsert_worker"]
+
+[[permission]]
+identifier = "deny-dispatch-upsert-worker"
+description = "Denies the dispatch_upsert_worker command without any pre-configured scope."
+commands.deny = ["dispatch_upsert_worker"]
