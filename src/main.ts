@@ -2045,7 +2045,10 @@ const PROVIDER_LOGOS: Record<string, ProviderLogoSpec> = {
   gemini: { src: "/logos/gemini.svg", fullBleed: true },
 };
 
-const UNSUPPORTED_BUILTIN_PROVIDER_IDS = new Set(["grok", "instinct"]);
+// Grok/Instinct have builtin web-isolation providers (providers.rs), so they
+// must stay clickable/selectable in the rail like DeepSeek/Gemini. Listing
+// them here disabled their sidebar icons entirely (greyed, unclickable).
+const UNSUPPORTED_BUILTIN_PROVIDER_IDS = new Set<string>([]);
 
 function isUnsupportedProvider(provider?: ProviderInfo | null): boolean {
   if (!provider) return false;
