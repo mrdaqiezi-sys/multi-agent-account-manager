@@ -1311,7 +1311,6 @@ class AccountWebActivity : AppCompatActivity() {
     private fun buildNativeHierarchy() {
         val dark = isDarkUi()
         val rootBg = Color.parseColor(if (dark) "#0F141F" else "#F7F7F7")
-        val topBarBg = Color.parseColor(if (dark) "#151B28" else "#EDEDED")
         val titleColor = Color.parseColor(if (dark) "#F1F5F9" else "#191919")
         val btnTextColor = Color.parseColor(if (dark) "#E2E8F0" else "#191919")
         val popupBg = Color.parseColor(if (dark) "#0F141F" else "#FFFFFF")
@@ -1336,28 +1335,27 @@ class AccountWebActivity : AppCompatActivity() {
             )
         }
 
-        val topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(topBarBg)
-            setPadding(dp(10), dp(6), dp(12), dp(6))
-            minimumHeight = dp(52)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            )
-        }
-
+        // 姚总要求：去掉「返回账号」顶部栏，只保留透明背景返回箭头悬浮在内容左上角。
         backBtn = Button(this).apply {
-            textSize = 13f
+            text = "←"
+            textSize = 22f
             isAllCaps = false
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            setPadding(dp(10), dp(4), dp(10), dp(6))
             setTextColor(btnTextColor)
-            if (dark) {
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#1E293B"))
-                    cornerRadius = dp(8).toFloat()
-                }
-            }
+            setBackgroundColor(Color.TRANSPARENT)
+            background = null
+            stateListAnimator = null
+            elevation = 0f
+            contentDescription = AccountSessionLanguage.text("返回账号", "Back to accounts")
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.START,
+            )
             setOnClickListener {
                 if (popupWebView != null) {
                     destroyPopupWebView()
@@ -1402,9 +1400,7 @@ class AccountWebActivity : AppCompatActivity() {
             }
         }
 
-        topBar.addView(backBtn)
-        topBar.addView(headerTitleView)
-        topBar.addView(refreshBtn)
+        // 顶部栏已去掉：标题/刷新不再展示，返回箭头单独悬浮（见 root.addView(backBtn)）。
 
         val contentFrame = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -1431,7 +1427,6 @@ class AccountWebActivity : AppCompatActivity() {
 
         contentFrame.addView(loadingView)
         contentFrame.addView(mainWebContainer)
-        column.addView(topBar)
         column.addView(contentFrame)
 
         popupOverlayRoot = LinearLayout(this).apply {
@@ -1570,6 +1565,7 @@ class AccountWebActivity : AppCompatActivity() {
         }
 
         root.addView(column)
+        root.addView(backBtn)
         root.addView(popupOverlayRoot)
         root.addView(downloadBannerRoot)
         root.addView(fullscreenContainer)
@@ -1579,13 +1575,9 @@ class AccountWebActivity : AppCompatActivity() {
             )
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             val bottomInset = maxOf(sysBars.bottom, ime.bottom)
-            topBar.minimumHeight = dp(52) + sysBars.top
-            topBar.setPadding(
-                dp(10) + sysBars.left,
-                dp(6) + sysBars.top,
-                dp(12) + sysBars.right,
-                dp(6),
-            )
+            val backLp = backBtn.layoutParams as FrameLayout.LayoutParams
+            backLp.setMargins(sysBars.left + dp(2), sysBars.top + dp(2), 0, 0)
+            backBtn.layoutParams = backLp
             popupHeader.minimumHeight = dp(48) + sysBars.top
             popupHeader.setPadding(
                 dp(12) + sysBars.left,
@@ -1593,7 +1585,7 @@ class AccountWebActivity : AppCompatActivity() {
                 dp(10) + sysBars.right,
                 dp(6),
             )
-            contentFrame.setPadding(sysBars.left, 0, sysBars.right, bottomInset)
+            contentFrame.setPadding(sysBars.left, sysBars.top, sysBars.right, bottomInset)
             popupWebContainer.setPadding(sysBars.left, 0, sysBars.right, bottomInset)
             val lp = downloadBannerRoot.layoutParams as FrameLayout.LayoutParams
             lp.setMargins(sysBars.left + dp(10), 0, sysBars.right + dp(10), bottomInset + dp(10))
@@ -1639,7 +1631,8 @@ class AccountWebActivity : AppCompatActivity() {
         currentSpec = spec
         activeSessionGeneration.incrementAndGet()
         mainInputEnabled = false
-        backBtn.text = AccountSessionLanguage.text("← 账号", "← Accounts")
+        backBtn.text = "←"
+        backBtn.contentDescription = AccountSessionLanguage.text("返回账号", "Back to accounts")
         refreshBtn.text = AccountSessionLanguage.text("刷新", "Refresh")
         closePopupBtn.text = AccountSessionLanguage.text("关闭认证", "Close")
         downloadOpenBtn.text = AccountSessionLanguage.text("打开", "Open")
