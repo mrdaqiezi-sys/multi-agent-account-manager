@@ -53,3 +53,48 @@
   远程账号页永不获得。无硬编码凭据。
 - 未接真实账号/真实服务器：P5 等 Baxter 部署网址 + 401 + mode=live
   证据；真实启停等姚总确认动作与时间窗。
+
+## 2026-12-24 调度台 1:1 空间版 + 同步 + 服务器联调（基线 651083d，未发版）
+- 调度台全屏/近全屏（`dispatch_panel.ts` 单一数据源 = 后端
+  `dispatch_get_board`；平台账号席位与 localStorage 任务区已移除）：
+  顶栏标题+指标卡（总数/进行中/待验收/阻塞/完成率）、席位条
+  （彩色头像首字/角色/专长/负载容量/状态点，点击筛选）、项目+状态
+  筛选+搜索、五列看板（待派发/进行中/待验收/阻塞/已完成）任务卡
+  （T 编号/项目/优先级/标题/负责人彩色 chip/进度条%/结果摘要/更新
+  时间/标签）、列表视图、健康巡检+最近动态、审批/日报/通知保留；
+  一句话智能派单（关键词推荐席位）、智能拆解、模板、批量、派发/
+  停止/恢复/推送催办/刷新/评论/回填/验收。安卓小屏看板五列横向
+  滚动（每列 78vw）不截断；三端共用前端。
+- 种子席位（INSERT OR IGNORE，不覆盖用户改动）：姚总 boss + Baxter
+  统筹负责人 #2FD6B5 cap4、Lotus 中级执行复核 #E879F9 cap3、Koda
+  初级执行开发发版 #34D399 cap3、ChatGPT 策划顾问 #7DD3FC external
+  cap5、Codex 代码工程师 #A78BFA cap3、即梦 视觉生成 #F5B544 cap4、
+  LibTV 视频生成 #FB7185 cap4、DeepSeek 长文编剧 #60A5FA cap3；
+  role 文案存 specialty，新增 capacity 列（schema v2 迁移）。
+- 与空间版同步：粘贴空间 getboard JSON 一键导入
+  （`dispatch_import_board` 扩展映射：instruction→description，
+  expectedOutput/project/tags 拼 【预期产出】/【项目】/【标签】 行，
+  数字 workerId 经 payload workers 映射到同名种子席位，events 导入
+  最近动态并按 space id 去重，支持 {board}/{data} 包裹）；同步状态
+  显示上次同步时间/条数；导出 Labs board JSON（含
+  metrics/projects/events）可回空间。**无空间 API 凭据，不能自动
+  实时拉取，界面如实标注，不假装已同步。**
+- 服务器：预置服务器名 `baxter`（地址空白，真实 Altare 地址/凭据
+  未提供、不编造，界面明示填入后一键联调）；契约统一
+  `GET /api/status|logs|files`、`POST /api/control{action:start|stop|restart}`，
+  前端文案与动作映射已对齐（start/stop/restart-service→start/stop/restart），
+  reboot/shutdown 无契约已移除动作并禁用标注，前端不再调用旧
+  `/api/actions` 通道；状态/资源、日志、文件、控制结果分区展示并
+  带 mode 标注，401/403 锁门清空分区；二次确认须输入
+  「确认执行 baxter」点名服务器；配置（名/地址）存 localStorage 并
+  纳入账号同步范围说明，令牌 AES-GCM 加密保存不回显。
+- 本地 mock 联调证据（2026-12-24，`scripts/mock-altare-server.py`，
+  127.0.0.1:18765，dummy 令牌，mode=simulated）：
+  - 无令牌/错令牌 `GET /api/status` → HTTP 401（锁门）；
+  - `GET /api/status` 200 simulated（service/resources/desktop/snapshot）；
+  - `GET /api/logs` 200 simulated lines；`GET /api/files` 200 simulated files；
+  - `POST /api/control` start/stop/restart 均 200 simulated 并切换 service 状态；
+  - `POST /api/control {action:reboot}` → HTTP 400（无契约拒绝）。
+  Rust `classify` 六响应矩阵单测覆盖 401/403 锁门、simulated 不报
+  真实成功、mode 缺失不报成功。真实 Altare 联调待地址/凭据填入后
+  在面板点「一键联调」实测 status/logs/files，启停走二次确认。

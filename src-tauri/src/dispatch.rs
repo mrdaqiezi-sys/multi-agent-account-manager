@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager, State};
 
 pub const BOSS_WORKER_ID: &str = "boss";
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const MAX_ATTACHMENT_BYTES: i64 = 10 * 1024 * 1024;
 const ATTACHMENT_EXTS: &[&str] = &[
   "png", "jpg", "jpeg", "gif", "webp", "pdf", "txt", "md", "csv", "json", "zip", "docx", "xlsx",
@@ -43,6 +43,7 @@ pub struct Worker {
   pub color: String,
   pub status: String, // online | busy | offline | stopped | unknown
   pub role: String,   // boss | worker
+  pub capacity: i64,  // 并发容量（空间版 capacity）
   pub enabled: bool,
   pub created_at: i64,
   pub updated_at: i64,
@@ -187,7 +188,7 @@ impl DispatchStore {
           "CREATE TABLE IF NOT EXISTS dispatch_workers(
              id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL,
              specialty TEXT NOT NULL DEFAULT '', color TEXT NOT NULL DEFAULT '',
-             status TEXT NOT NULL DEFAULT 'unknown', role TEXT NOT NULL DEFAULT 'worker',
+             status TEXT NOT NULL DEFAULT 'unknown', role TEXT NOT NULL DEFAULT 'worker', capacity INTEGER NOT NULL DEFAULT 3,
              enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
            CREATE TABLE IF NOT EXISTS dispatch_tasks(
              id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
@@ -228,15 +229,49 @@ impl DispatchStore {
         .execute_batch(&format!("PRAGMA user_version={SCHEMA_VERSION};"))
         .map_err(|e| e.to_string())?;
     }
-    // Seed the boss seat (姚总) — the only seat allowed to decide approvals.
+    // v2: capacity column for pre-existing v1 databases.
+    let has_capacity: bool = conn
+      .prepare("PRAGMA table_info(dispatch_workers)")
+      .and_then(|mut st| {
+        let rows = st.query_map([], |r| r.get::<_, String>(1))?;
+        Ok(rows.filter_map(Result::ok).any(|c| c == "capacity"))
+      })
+      .unwrap_or(false);
+    if !has_capacity {
+      conn
+        .execute_batch("ALTER TABLE dispatch_workers ADD COLUMN capacity INTEGER NOT NULL DEFAULT 3;")
+        .map_err(|e| e.to_string())?;
+    }
+    if version < SCHEMA_VERSION {
+      conn
+        .execute_batch(&format!("PRAGMA user_version={SCHEMA_VERSION};"))
+        .map_err(|e| e.to_string())?;
+    }
+    // Seed the boss seat (姚总) + the 8 Space seats (1:1 空间版, getboard
+    // 实查 2026-12-24). INSERT OR IGNORE: never overwrites user edits.
+    // specialty carries the Space role文案; color/capacity as in Space.
     let now = now_ms();
-    conn
-      .execute(
-        "INSERT OR IGNORE INTO dispatch_workers(id,name,kind,specialty,color,status,role,enabled,created_at,updated_at)
-         VALUES(?1,'姚总','human','总裁/CEO 拍板席位','','online','boss',1,?2,?2)",
-        params![BOSS_WORKER_ID, now],
-      )
-      .map_err(|e| e.to_string())?;
+    // (id, name, kind, specialty/role, color, capacity, role)
+    let seeds: [(&str, &str, &str, &str, &str, i64, &str); 9] = [
+      (BOSS_WORKER_ID, "姚总", "human", "总裁/CEO 拍板席位", "#FACC15", 0, "boss"),
+      ("baxter", "Baxter", "agent", "统筹负责人", "#2FD6B5", 4, "worker"),
+      ("lotus", "Lotus", "agent", "中级执行复核", "#E879F9", 3, "worker"),
+      ("koda", "Koda", "agent", "初级执行开发发版", "#34D399", 3, "worker"),
+      ("chatgpt", "ChatGPT", "external", "策划顾问", "#7DD3FC", 5, "worker"),
+      ("codex", "Codex", "external", "代码工程师", "#A78BFA", 3, "worker"),
+      ("jimeng", "即梦", "external", "视觉生成", "#F5B544", 4, "worker"),
+      ("libtv", "LibTV", "external", "视频生成", "#FB7185", 4, "worker"),
+      ("deepseek", "DeepSeek", "external", "长文编剧", "#60A5FA", 3, "worker"),
+    ];
+    for (id, name, kind, specialty, color, capacity, role) in seeds {
+      conn
+        .execute(
+          "INSERT OR IGNORE INTO dispatch_workers(id,name,kind,specialty,color,status,role,capacity,enabled,created_at,updated_at)
+           VALUES(?1,?2,?3,?4,?5,'online',?6,?7,1,?8,?8)",
+          params![id, name, kind, specialty, color, role, capacity, now],
+        )
+        .map_err(|e| e.to_string())?;
+    }
     Ok(())
   }
 
@@ -271,8 +306,8 @@ impl DispatchStore {
 fn worker_row(r: &rusqlite::Row) -> rusqlite::Result<Worker> {
   Ok(Worker {
     id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, specialty: r.get(3)?,
-    color: r.get(4)?, status: r.get(5)?, role: r.get(6)?,
-    enabled: r.get::<_, i64>(7)? != 0, created_at: r.get(8)?, updated_at: r.get(9)?,
+    color: r.get(4)?, status: r.get(5)?, role: r.get(6)?, capacity: r.get(7)?,
+    enabled: r.get::<_, i64>(8)? != 0, created_at: r.get(9)?, updated_at: r.get(10)?,
   })
 }
 fn task_row(r: &rusqlite::Row) -> rusqlite::Result<Task> {
@@ -315,7 +350,7 @@ fn notif_row(r: &rusqlite::Row) -> rusqlite::Result<Notification> {
   })
 }
 
-const WORKER_COLS: &str = "id,name,kind,specialty,color,status,role,enabled,created_at,updated_at";
+const WORKER_COLS: &str = "id,name,kind,specialty,color,status,role,capacity,enabled,created_at,updated_at";
 const TASK_COLS: &str = "id,title,description,worker_id,status,progress,result,priority,parent_id,created_at,updated_at";
 const APPROVAL_COLS: &str = "id,applicant,title,background,options_json,recommendation,status,cc_json,comments_json,decided_by,decision_note,created_at,updated_at";
 const REPORT_COLS: &str = "id,worker_id,date,arrangement,progress,completion,blockers,created_at,updated_at";
@@ -367,7 +402,7 @@ fn board(conn: &Connection) -> Result<Board, String> {
     }};
   }
   Ok(Board {
-    workers: list!("dispatch_workers", WORKER_COLS, worker_row),
+    workers: { let mut stmt = conn.prepare(&format!("SELECT {WORKER_COLS} FROM dispatch_workers ORDER BY CASE role WHEN 'boss' THEN 0 ELSE 1 END, rowid ASC LIMIT 500")).map_err(|e| e.to_string())?; let rows = stmt.query_map([], worker_row).map_err(|e| e.to_string())?; rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())? },
     tasks: list!("dispatch_tasks", TASK_COLS, task_row),
     approvals: list!("dispatch_approvals", APPROVAL_COLS, approval_row),
     daily_reports: list!("dispatch_daily_reports", REPORT_COLS, report_row),
@@ -386,7 +421,7 @@ pub fn valid_transition(from: &str, to: &str) -> bool {
     (from, to),
     ("queued", "running") | ("queued", "blocked") | ("queued", "stopped")
       | ("running", "review") | ("running", "done") | ("running", "blocked") | ("running", "stopped")
-      | ("review", "done") | ("review", "running") | ("review", "blocked")
+      | ("review", "done") | ("review", "running") | ("review", "blocked") | ("review", "stopped")
       | ("blocked", "queued") | ("blocked", "running") | ("blocked", "stopped")
       | ("stopped", "queued")
   )
@@ -447,6 +482,7 @@ pub struct WorkerInput {
   pub specialty: Option<String>,
   pub color: Option<String>,
   pub status: Option<String>,
+  pub capacity: Option<i64>,
   pub enabled: Option<bool>,
 }
 #[derive(Deserialize)]
@@ -549,11 +585,12 @@ pub fn dispatch_upsert_worker(
   let role = if id == BOSS_WORKER_ID { "boss" } else { "worker" };
   conn
     .execute(
-      "INSERT INTO dispatch_workers(id,name,kind,specialty,color,status,role,enabled,created_at,updated_at)
-       VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)
-       ON CONFLICT(id) DO UPDATE SET name=?2,kind=?3,specialty=?4,color=?5,status=?6,enabled=?8,updated_at=?9",
+      "INSERT INTO dispatch_workers(id,name,kind,specialty,color,status,role,capacity,enabled,created_at,updated_at)
+       VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)
+       ON CONFLICT(id) DO UPDATE SET name=?2,kind=?3,specialty=?4,color=?5,status=?6,capacity=?8,enabled=?9,updated_at=?10",
       params![id, name, input.kind, clean(input.specialty.as_deref().unwrap_or(""), 120),
               clean(input.color.as_deref().unwrap_or(""), 32), status, role,
+              input.capacity.unwrap_or(3).clamp(0, 99),
               input.enabled.unwrap_or(true) as i64, now],
     )
     .map_err(|e| e.to_string())?;
@@ -917,7 +954,13 @@ pub fn dispatch_comment(
       DispatchStore::event(&conn, &actor, "comment", "notification", &id, "");
       Ok(serde_json::to_value(get_notif(&conn, &id)?).unwrap())
     }
-    _ => Err("评论对象须为 approval/notification".into()),
+    "task" => {
+      let task = get_task(&conn, &id)?;
+      DispatchStore::event(&conn, &actor, "comment", "task", &id,
+                           &format!("{}：{}", task.title, text));
+      Ok(json!({"taskId": id, "comment": comment}))
+    }
+    _ => Err("评论对象须为 approval/notification/task".into()),
   }
 }
 
@@ -1072,45 +1115,121 @@ pub fn map_approval_status(s: &str) -> Option<&'static str> {
   })
 }
 
-/// Validate + import a Space board export. Idempotent upsert by id;
-/// returns a reconciliation report (in / imported / skipped + errors).
+/// Space getboard field helpers: ids may be numbers, timestamps may be
+/// epoch-ms numbers or ISO strings, workerId may be a numeric seat id.
+fn space_id(v: Option<&Value>) -> String {
+  match v {
+    Some(Value::String(s)) => s.trim().to_string(),
+    Some(Value::Number(n)) => n.to_string(),
+    _ => String::new(),
+  }
+}
+fn space_ts(v: Option<&Value>, fallback: i64) -> i64 {
+  match v {
+    Some(Value::Number(n)) => {
+      let x = n.as_i64().unwrap_or(fallback);
+      if x > 0 && x < 10_000_000_000 { x * 1000 } else if x > 0 { x } else { fallback }
+    }
+    Some(Value::String(s)) => {
+      // ISO-8601 subset: YYYY-MM-DD[THH:MM:SS] — days-from-civil, no chrono dep.
+      let b = s.as_bytes();
+      let num = |a: usize, z: usize| s.get(a..z).and_then(|x| x.parse::<i64>().ok());
+      if b.len() >= 10 {
+        if let (Some(y), Some(m), Some(d)) = (num(0, 4), num(5, 7), num(8, 10)) {
+          let (hh, mm, ss) = (num(11, 13).unwrap_or(0), num(14, 16).unwrap_or(0), num(17, 19).unwrap_or(0));
+          let yy = if m <= 2 { y - 1 } else { y };
+          let era = if yy >= 0 { yy } else { yy - 399 } / 400;
+          let yoe = yy - era * 400;
+          let mp = (m + 9) % 12;
+          let doy = (153 * mp + 2) / 5 + d - 1;
+          let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+          let days = era * 146097 + doe - 719468;
+          return ((days * 24 + hh) * 3600 + mm * 60 + ss) * 1000;
+        }
+      }
+      fallback
+    }
+    _ => fallback,
+  }
+}
+fn space_str<'a>(o: &'a Value, keys: &[&str]) -> &'a str {
+  keys.iter().find_map(|k| o.get(k).and_then(Value::as_str)).unwrap_or("")
+}
+
+/// Validate + import a Space board export (getboard shape or Labs export).
+/// Idempotent upsert by id; returns a reconciliation report.
+/// Space mapping: instruction→description, expectedOutput/project/tags are
+/// folded into description as 【预期产出】/【项目】/【标签】 marker lines
+/// (the UI parses them back for cards/filters), numeric workerId resolves
+/// through the payload's workers (id→seat), events import into the audit
+/// event stream (deduped by space event id).
 pub fn import_board(conn: &Connection, raw: &Value, actor: &str) -> Result<Value, String> {
-  let obj = raw.as_object().ok_or("导入内容须为 JSON 对象")?;
+  // Accept {board:{...}} / {data:{...}} wrappers from getboard relays.
+  let root = raw
+    .get("board")
+    .filter(|v| v.is_object())
+    .or_else(|| raw.get("data").filter(|v| v.is_object()))
+    .unwrap_or(raw);
+  let obj = root.as_object().ok_or("导入内容须为 JSON 对象")?;
   let arr = |k: &str| -> Vec<Value> {
     obj.get(k).and_then(Value::as_array).cloned().unwrap_or_default()
   };
-  let (workers, tasks, approvals) = (arr("workers"), arr("tasks"), arr("approvals"));
+  let (workers, tasks, approvals, events) =
+    (arr("workers"), arr("tasks"), arr("approvals"), arr("events"));
+  let (reports_in, notifs_in) = (arr("dailyReports"), arr("notifications"));
   let mut errors: Vec<String> = Vec::new();
-  let (mut w_ok, mut t_ok, mut a_ok) = (0usize, 0usize, 0usize);
+  let (mut w_ok, mut t_ok, mut a_ok, mut e_ok) = (0usize, 0usize, 0usize, 0usize);
   let now = now_ms();
+  // Numeric Space seat id -> Labs worker id, built from the payload itself.
+  let mut seat_map: std::collections::HashMap<String, String> = Default::default();
   for (i, w) in workers.iter().enumerate() {
-    let id = w.get("id").and_then(Value::as_str).unwrap_or("");
-    let name = w.get("name").and_then(Value::as_str).unwrap_or("");
-    let kind = w.get("kind").and_then(Value::as_str).unwrap_or("agent");
-    if id.is_empty() || name.is_empty() || !matches!(kind, "agent" | "external" | "human") {
-      errors.push(format!("workers[{i}]: 缺 id/name 或 kind 无效"));
+    let raw_id = space_id(w.get("id"));
+    let name = space_str(w, &["name"]).trim();
+    if raw_id.is_empty() || name.is_empty() {
+      errors.push(format!("workers[{i}]: 缺 id/name"));
       continue;
     }
-    let status = w.get("status").and_then(Value::as_str).unwrap_or("unknown");
-    let status = if matches!(status, "online" | "busy" | "offline" | "stopped" | "unknown") { status } else { "unknown" };
+    // Space numeric ids land on the seeded seat of the same name when one
+    // exists (Baxter/Lotus/Koda/...), else keep the numeric id as string.
+    let by_name: Option<String> = conn
+      .query_row("SELECT id FROM dispatch_workers WHERE name=?1", params![name], |r| r.get(0))
+      .ok();
+    let id = by_name.unwrap_or_else(|| raw_id.clone());
+    seat_map.insert(raw_id.clone(), id.clone());
+    let kind_raw = space_str(w, &["kind", "type"]);
+    let kind = match kind_raw {
+      "agent" | "external" | "human" => kind_raw,
+      "boss" => "human",
+      _ if id == BOSS_WORKER_ID => "human",
+      _ => "agent",
+    };
+    let status = space_str(w, &["status"]);
+    let status = if matches!(status, "online" | "busy" | "offline" | "stopped" | "unknown") { status } else { "online" };
+    // Space role文案 (统筹负责人 etc.) lives in specialty.
+    let specialty = {
+      let sp = space_str(w, &["specialty", "role", "title", "description"]);
+      if sp.is_empty() { name } else { sp }
+    };
     let role = if id == BOSS_WORKER_ID { "boss" } else { "worker" };
+    let capacity = w.get("capacity").and_then(Value::as_i64).unwrap_or(3).clamp(0, 99);
     match conn.execute(
-      "INSERT INTO dispatch_workers(id,name,kind,specialty,color,status,role,enabled,created_at,updated_at)
-       VALUES(?1,?2,?3,?4,?5,?6,?7,1,?8,?8)
-       ON CONFLICT(id) DO UPDATE SET name=?2,kind=?3,specialty=?4,color=?5,status=?6,updated_at=?8",
-      params![id, clean(name, 60), kind,
-              clean(w.get("specialty").and_then(Value::as_str).unwrap_or(""), 120),
-              clean(w.get("color").and_then(Value::as_str).unwrap_or(""), 32),
-              status, role, now],
+      "INSERT INTO dispatch_workers(id,name,kind,specialty,color,status,role,capacity,enabled,created_at,updated_at)
+       VALUES(?1,?2,?3,?4,?5,?6,?7,?8,1,?9,?9)
+       ON CONFLICT(id) DO UPDATE SET name=?2,kind=?3,specialty=?4,color=?5,status=?6,capacity=?8,updated_at=?9",
+      params![id, clean(name, 60), kind, clean(specialty, 120),
+              clean(space_str(w, &["color"]), 32), status, role, capacity, now],
     ) {
       Ok(_) => w_ok += 1,
       Err(e) => errors.push(format!("workers[{i}]: {e}")),
     }
   }
   for (i, t) in tasks.iter().enumerate() {
-    let id = t.get("id").and_then(Value::as_str).unwrap_or("");
-    let title = t.get("title").and_then(Value::as_str).unwrap_or("");
-    let status_raw = t.get("status").and_then(Value::as_str).unwrap_or("queued");
+    let id = space_id(t.get("id"));
+    let title = space_str(t, &["title", "name"]).trim();
+    let status_raw = {
+      let s = space_str(t, &["status"]);
+      if s.is_empty() { "queued" } else { s }
+    };
     let Some(status) = map_task_status(status_raw) else {
       errors.push(format!("tasks[{i}]: 状态无法映射: {status_raw}"));
       continue;
@@ -1119,31 +1238,72 @@ pub fn import_board(conn: &Connection, raw: &Value, actor: &str) -> Result<Value
       errors.push(format!("tasks[{i}]: 缺 id/title"));
       continue;
     }
-    let worker_id = t.get("workerId").or_else(|| t.get("worker_id")).and_then(Value::as_str);
-    if let Some(wid) = worker_id {
-      if get_worker(conn, wid).is_err() {
-        errors.push(format!("tasks[{i}]: 指派席位不存在: {wid}"));
+    // workerId: numeric Space id / string id / worker name.
+    let worker_raw = space_id(t.get("workerId").or_else(|| t.get("worker_id")).or_else(|| t.get("assigneeId")));
+    let worker_name = space_str(t, &["workerName", "assignee", "owner"]).trim();
+    let worker_id: Option<String> = if !worker_raw.is_empty() {
+      let mapped = seat_map.get(&worker_raw).cloned().unwrap_or_else(|| worker_raw.clone());
+      if get_worker(conn, &mapped).is_ok() {
+        Some(mapped)
+      } else if let Ok(by_name) = conn.query_row(
+        "SELECT id FROM dispatch_workers WHERE name=?1", params![worker_raw], |r| r.get::<_, String>(0),
+      ) {
+        Some(by_name)
+      } else {
+        errors.push(format!("tasks[{i}]: 指派席位不存在: {worker_raw}"));
         continue;
       }
-    }
+    } else if !worker_name.is_empty() {
+      conn
+        .query_row("SELECT id FROM dispatch_workers WHERE name=?1", params![worker_name], |r| r.get::<_, String>(0))
+        .ok()
+    } else {
+      None
+    };
     let progress = t.get("progress").and_then(Value::as_i64).unwrap_or(0).clamp(0, 100);
+    let project = space_str(t, &["project", "projectName"]).trim();
+    let expected = space_str(t, &["expectedOutput", "expected_output"]).trim();
+    let tags: Vec<String> = match t.get("tags") {
+      Some(Value::Array(a)) => a.iter().filter_map(|x| x.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect(),
+      Some(Value::String(s)) => s.split([',', '，', ' ']).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
+      _ => vec![],
+    };
+    let instruction = space_str(t, &["instruction", "description", "detail"]).trim();
+    let mut description = String::new();
+    if !project.is_empty() { description.push_str(&format!("【项目】{project}\n")); }
+    if !tags.is_empty() { description.push_str(&format!("【标签】{}\n", tags.join(","))); }
+    if !expected.is_empty() { description.push_str(&format!("【预期产出】{expected}\n")); }
+    description.push_str(instruction);
+    let priority = {
+      let p = space_str(t, &["priority"]).trim().to_ascii_lowercase();
+      match p.as_str() {
+        "high" | "p0" | "p1" | "urgent" | "高" => "high",
+        "low" | "p3" | "低" => "low",
+        _ => "normal",
+      }
+    };
+    let parent_raw = space_id(t.get("parentId").or_else(|| t.get("parent_id")));
+    let parent_id = if parent_raw.is_empty() { None } else { Some(parent_raw) };
+    let created = space_ts(t.get("createdAt").or_else(|| t.get("created_at")), now);
+    let updated = space_ts(t.get("updatedAt").or_else(|| t.get("updated_at")), now);
     match conn.execute(
       "INSERT INTO dispatch_tasks(id,title,description,worker_id,status,progress,result,priority,parent_id,created_at,updated_at)
-       VALUES(?1,?2,?3,?4,?5,?6,?7,'normal',NULL,?8,?8)
-       ON CONFLICT(id) DO UPDATE SET title=?2,description=?3,worker_id=?4,status=?5,progress=?6,result=?7,updated_at=?8",
-      params![id, clean(title, 200),
-              clean(t.get("description").and_then(Value::as_str).unwrap_or(""), 4000),
-              worker_id, status, progress,
-              clean(t.get("result").and_then(Value::as_str).unwrap_or(""), 8000), now],
+       VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+       ON CONFLICT(id) DO UPDATE SET title=?2,description=?3,worker_id=?4,status=?5,progress=?6,result=?7,priority=?8,parent_id=?9,updated_at=?11",
+      params![id, clean(title, 200), clean(&description, 4000), worker_id, status, progress,
+              clean(space_str(t, &["result", "output"]), 8000), priority, parent_id, created, updated],
     ) {
       Ok(_) => t_ok += 1,
       Err(e) => errors.push(format!("tasks[{i}]: {e}")),
     }
   }
   for (i, a) in approvals.iter().enumerate() {
-    let id = a.get("id").and_then(Value::as_str).unwrap_or("");
-    let title = a.get("title").and_then(Value::as_str).unwrap_or("");
-    let status_raw = a.get("status").and_then(Value::as_str).unwrap_or("pending_summary");
+    let id = space_id(a.get("id"));
+    let title = space_str(a, &["title"]).trim();
+    let status_raw = {
+      let s = space_str(a, &["status"]);
+      if s.is_empty() { "pending_summary" } else { s }
+    };
     let Some(status) = map_approval_status(status_raw) else {
       errors.push(format!("approvals[{i}]: 状态无法映射: {status_raw}"));
       continue;
@@ -1159,25 +1319,107 @@ pub fn import_board(conn: &Connection, raw: &Value, actor: &str) -> Result<Value
       "INSERT INTO dispatch_approvals(id,applicant,title,background,options_json,recommendation,status,cc_json,comments_json,created_at,updated_at)
        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?10)
        ON CONFLICT(id) DO UPDATE SET applicant=?2,title=?3,background=?4,options_json=?5,recommendation=?6,status=?7,cc_json=?8,comments_json=?9,updated_at=?10",
-      params![id, clean(a.get("applicant").and_then(Value::as_str).unwrap_or(""), 60),
-              clean(title, 200),
-              clean(a.get("background").and_then(Value::as_str).unwrap_or(""), 4000),
-              options.to_string(),
-              clean(a.get("recommendation").and_then(Value::as_str).unwrap_or(""), 1000),
-              status, cc.to_string(), comments.to_string(), now],
+      params![id, clean(space_str(a, &["applicant"]), 60), clean(title, 200),
+              clean(space_str(a, &["background"]), 4000), options.to_string(),
+              clean(space_str(a, &["recommendation"]), 1000), status,
+              cc.to_string(), comments.to_string(), now],
     ) {
       Ok(_) => a_ok += 1,
       Err(e) => errors.push(format!("approvals[{i}]: {e}")),
+    }
+  }
+  // Space 最近动态 → audit events, deduped by space event id.
+  for ev in events.iter() {
+    let eid = space_id(ev.get("id"));
+    let text = space_str(ev, &["text", "message", "title", "detail", "action"]).trim();
+    if text.is_empty() {
+      continue;
+    }
+    let entity_id = if eid.is_empty() { format!("space-{}", space_ts(ev.get("createdAt").or_else(|| ev.get("at")), now)) } else { format!("space-{eid}") };
+    let exists: i64 = conn
+      .query_row("SELECT COUNT(*) FROM dispatch_events WHERE entity='space_event' AND entity_id=?1",
+                 params![entity_id], |r| r.get(0))
+      .unwrap_or(0);
+    if exists > 0 {
+      continue;
+    }
+    let actor_name = space_str(ev, &["actor", "workerName", "by"]);
+    let created = space_ts(ev.get("createdAt").or_else(|| ev.get("at")).or_else(|| ev.get("updatedAt")), now);
+    if conn
+      .execute(
+        "INSERT INTO dispatch_events(actor,action,entity,entity_id,detail,created_at) VALUES(?1,'space_event','space_event',?2,?3,?4)",
+        params![clean(actor_name, 60), entity_id, clean(text, 500), created],
+      )
+      .is_ok()
+    {
+      e_ok += 1;
+    }
+  }
+  // Labs-export round-trip: daily reports + notifications (best effort).
+  let mut r_ok = 0usize;
+  for r in reports_in.iter() {
+    let wid_raw = space_id(r.get("workerId"));
+    let wid = seat_map.get(&wid_raw).cloned().unwrap_or(wid_raw);
+    let date = space_str(r, &["date"]);
+    if wid.is_empty() || date.len() != 10 || get_worker(conn, &wid).is_err() {
+      continue;
+    }
+    if conn
+      .execute(
+        "INSERT INTO dispatch_daily_reports(id,worker_id,date,arrangement,progress,completion,blockers,created_at,updated_at)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8)
+         ON CONFLICT(worker_id,date) DO UPDATE SET arrangement=?4,progress=?5,completion=?6,blockers=?7,updated_at=?8",
+        params![space_id(r.get("id")), wid, date,
+                clean(space_str(r, &["arrangement"]), 2000), clean(space_str(r, &["progress"]), 2000),
+                clean(space_str(r, &["completion"]), 2000), clean(space_str(r, &["blockers"]), 2000), now],
+      )
+      .is_ok()
+    {
+      r_ok += 1;
+    }
+  }
+  let mut n_ok = 0usize;
+  for n in notifs_in.iter() {
+    let id = space_id(n.get("id"));
+    let title = space_str(n, &["title"]).trim();
+    if id.is_empty() || title.is_empty() {
+      continue;
+    }
+    let kind = space_str(n, &["kind"]);
+    let kind = if matches!(kind, "notice" | "urge" | "cc" | "comment") { kind } else { "notice" };
+    let status = if space_str(n, &["status"]) == "withdrawn" { "withdrawn" } else { "active" };
+    if conn
+      .execute(
+        "INSERT INTO dispatch_notifications(id,kind,ref_id,title,body,recipients_json,cc_json,comments_json,attachment_json,status,read_by_json,created_at,updated_at)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,NULL,?9,?10,?11,?11)
+         ON CONFLICT(id) DO UPDATE SET title=?4,body=?5,status=?9,updated_at=?11",
+        params![id, kind, clean(space_str(n, &["refId"]), 80), clean(title, 200),
+                clean(space_str(n, &["body"]), 4000),
+                n.get("recipients").cloned().unwrap_or_else(|| json!([])).to_string(),
+                n.get("cc").cloned().unwrap_or_else(|| json!([])).to_string(),
+                n.get("comments").cloned().unwrap_or_else(|| json!([])).to_string(),
+                status,
+                n.get("readBy").cloned().unwrap_or_else(|| json!([])).to_string(), now],
+      )
+      .is_ok()
+    {
+      n_ok += 1;
     }
   }
   let report = json!({
     "workers": {"in": workers.len(), "imported": w_ok, "skipped": workers.len() - w_ok},
     "tasks": {"in": tasks.len(), "imported": t_ok, "skipped": tasks.len() - t_ok},
     "approvals": {"in": approvals.len(), "imported": a_ok, "skipped": approvals.len() - a_ok},
+    "events": {"in": events.len(), "imported": e_ok, "skipped": events.len() - e_ok},
+    "dailyReports": {"in": reports_in.len(), "imported": r_ok},
+    "notifications": {"in": notifs_in.len(), "imported": n_ok},
     "errors": errors,
     "reconciled": errors.is_empty(),
+    "syncedAtMs": now,
   });
-  DispatchStore::event(conn, actor, "import_board", "board", "", &report.to_string());
+  DispatchStore::event(conn, actor, "import_board", "board", "",
+                       &format!("workers {w_ok}/{} tasks {t_ok}/{} events {e_ok}/{}",
+                                workers.len(), tasks.len(), events.len()));
   Ok(report)
 }
 
@@ -1214,7 +1456,7 @@ mod tests {
   fn worker(kind: &str, status: &str) -> Worker {
     Worker {
       id: "w1".into(), name: "Lotus".into(), kind: kind.into(), specialty: "".into(),
-      color: "".into(), status: status.into(), role: "worker".into(), enabled: true,
+      color: "".into(), status: status.into(), role: "worker".into(), capacity: 3, enabled: true,
       created_at: 0, updated_at: 0,
     }
   }
@@ -1310,5 +1552,55 @@ mod tests {
     let b = board(&conn).unwrap();
     assert_eq!(b.tasks.len(), 1);
     assert!(b.workers.iter().any(|w| w.id == BOSS_WORKER_ID));
+  }
+  #[test]
+  fn seed_seats_and_space_getboard_import() {
+    let store = DispatchStore::open_memory();
+    let conn = store.conn.lock().unwrap();
+    let b = board(&conn).unwrap();
+    assert_eq!(b.workers.len(), 9); // 姚总 + 8 空间席位
+    assert_eq!(b.workers[0].id, BOSS_WORKER_ID);
+    let baxter = b.workers.iter().find(|w| w.id == "baxter").unwrap();
+    assert_eq!(baxter.color, "#2FD6B5");
+    assert_eq!(baxter.capacity, 4);
+    assert_eq!(baxter.specialty, "统筹负责人");
+    let chatgpt = b.workers.iter().find(|w| w.id == "chatgpt").unwrap();
+    assert_eq!(chatgpt.kind, "external");
+    assert_eq!(chatgpt.capacity, 5);
+    // Space getboard shape: numeric ids, instruction/expectedOutput/
+    // project/tags, numeric workerId, events.
+    let raw = json!({
+      "workers": [
+        {"id": 1, "name": "Baxter", "kind": "agent", "role": "统筹负责人", "color": "#2FD6B5", "capacity": 4},
+        {"id": 3, "name": "Koda", "kind": "agent", "role": "初级执行开发发版", "color": "#34D399", "capacity": 3}
+      ],
+      "tasks": [
+        {"id": 26, "title": "调度台还原", "instruction": "1:1 还原空间版",
+         "expectedOutput": "可用看板", "project": "Mr.Y Labs", "tags": ["调度台", "P0"],
+         "priority": "high", "status": "running", "progress": 60,
+         "workerId": 3, "updatedAt": "2026-12-24T00:30:00Z"}
+      ],
+      "events": [{"id": 99, "actor": "Baxter", "text": "派发 T26 给 Koda", "createdAt": 1766500000000i64}],
+      "metrics": {"total": 1, "running": 1}
+    });
+    let report = import_board(&conn, &raw, "test").unwrap();
+    assert_eq!(report["workers"]["imported"], 2);
+    assert_eq!(report["tasks"]["imported"], 1);
+    assert_eq!(report["events"]["imported"], 1);
+    let task = get_task(&conn, "26").unwrap();
+    assert_eq!(task.worker_id.as_deref(), Some("koda")); // 数字 workerId→席位
+    assert_eq!(task.priority, "high");
+    assert!(task.description.contains("【项目】Mr.Y Labs"));
+    assert!(task.description.contains("【标签】调度台,P0"));
+    assert!(task.description.contains("【预期产出】可用看板"));
+    assert!(task.description.contains("1:1 还原空间版"));
+    assert!(task.updated_at > 1_700_000_000_000);
+    // Re-import: events deduped, no duplicate tasks/workers.
+    let again = import_board(&conn, &raw, "test").unwrap();
+    assert_eq!(again["events"]["imported"], 0);
+    let b2 = board(&conn).unwrap();
+    assert_eq!(b2.tasks.len(), 1);
+    assert_eq!(b2.workers.len(), 9);
+    assert!(b2.events.iter().any(|e| e["detail"].as_str().unwrap_or("").contains("派发 T26")));
   }
 }

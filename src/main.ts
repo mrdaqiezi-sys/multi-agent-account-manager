@@ -93,10 +93,9 @@ if (typeof window !== "undefined") {
 import "./styles.css";
 import { bindDispatchBackendPanel, loadDispatchBoard, renderDispatchBackendPanel } from "./dispatch_panel";
 import {
-  deleteMryAccount, hasServerTokenEncrypted, loadDispatchTasks, loadMryAccount, loadMrySession, loadMrySyncState,
-  loadServerTokenEncrypted, loginMryAccount, logoutMryAccount, recordMrySync, registerMryAccount, saveDispatchTasks,
+  deleteMryAccount, hasServerTokenEncrypted, loadMryAccount, loadMrySession, loadMrySyncState,
+  loadServerTokenEncrypted, loginMryAccount, logoutMryAccount, recordMrySync, registerMryAccount,
   saveServerTokenEncrypted,
-  type DispatchTaskStatus,
 } from "./mry_account";
 import {
   attachLiquidLens,
@@ -889,12 +888,9 @@ type ModalMode =
       hint?: string;
     }
   | {
+      // Fullscreen dispatch board; state lives in dispatch_panel.ts,
+      // data comes only from the Rust backend (dispatch_get_board).
       kind: "dispatch";
-      newTitle: string;
-      newAssignee: string;
-      view?: "list" | "board";
-      batchText?: string;
-      briefText?: string;
     }
   | {
       // Server control panel: visible/controllable only with an active
@@ -903,12 +899,15 @@ type ModalMode =
       kind: "server-control";
       endpointName: string;
       endpointUrl: string;
-      tokenDraft: string; // in-memory only, never persisted/shown plain
+      tokenDraft: string; // encrypted at rest (AES-GCM), never shown plain
       pendingAction: string;
       confirmText: string;
       confirmChecked: boolean;
       hint?: string;
-      resultText?: string;
+      resultText?: string; // control result
+      statusText?: string; // 状态/资源分区
+      logsText?: string; // 日志分区
+      filesText?: string; // 文件分区
       busy?: boolean;
       modeLabel?: string;
       locked?: boolean;
@@ -14238,89 +14237,12 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     `;
   }
   if (modal.kind === "dispatch") {
-    const tasks = loadDispatchTasks();
-    const seats = state.accounts.map((a) => {
-      const prov = state.providers.find((x) => x.id === a.providerId);
-      const presence = resolveAccountPresence(state, a);
-      return {
-        label: `${localizeAccountAlias(a.alias)} · ${prov ? localizeProviderShortName(prov) : a.providerId}`,
-        state: presence.state,
-        stateLabel: presence.label,
-      };
-    });
-    // External API/CLI seats are only *configured* here; nothing probes them,
-    // so they must not be counted or shown as online/available.
-    const extSeats = (state.externalAgents ?? []).map((e) => ({
-      label: `${e.name} · API/CLI`,
-      state: "unknown" as const,
-      stateLabel: t("未探测"),
-    }));
-    const allSeats = [...seats, ...extSeats];
-    const onlineCount = allSeats.filter((x) => x.state === "online").length;
-    const avg = tasks.length ? Math.round(tasks.reduce((n, x) => n + x.progress, 0) / tasks.length) : 0;
-    const statusLabel: Record<DispatchTaskStatus, string> = {
-      todo: t("待办"), doing: t("进行中"), review: t("待验收"), done: t("已完成"), blocked: t("阻塞"),
-    };
-    const fmtTime = (ms: number) => new Date(ms).toLocaleString();
+    // 1:1 空间版全屏调度台；单一数据源 = 后端 dispatch_get_board
+    // （平台账号席位 / localStorage 任务区已移除，见 dispatch_panel.ts）。
     return `
-      <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
-        <div class="modal-card dispatch-card">
-          <div class="modal-title">${tHtml("AI 调度台")}</div>
-          <div class="modal-desc">${tHtml("账号席位 {0}/{1} 在线 · 外部席位 {2} 个未探测 · 任务 {3} 个（阻塞 {4}）· 平均进度 {5}%（本机持久化，未与服务器同步）", onlineCount, seats.length, extSeats.length, tasks.length, tasks.filter((x) => x.status === "blocked").length, avg)}</div>
-          <div class="dispatch-progress-track"><div class="dispatch-progress-fill" style="width:${avg}%"></div></div>
-          <div class="account-section-title">${tHtml("席位")}</div>
-          <div class="dispatch-seats">
-            ${allSeats.length ? allSeats.map((x) => `<span class="dispatch-seat is-${escapeHtml(String(x.state))}"><span class="dispatch-dot"></span>${escapeHtml(x.label)}<em>${escapeHtml(x.stateLabel)}</em></span>`).join("") : `<span class="modal-hint">${tHtml("暂无账号席位，先在左侧添加平台账号")}</span>`}
-          </div>
-          <div class="account-section-title">${tHtml("指挥概览")}</div>
-          <div class="dispatch-seats">${(Object.keys(statusLabel) as DispatchTaskStatus[]).map((st) => `<span class="dispatch-seat">${escapeHtml(statusLabel[st])}<em>${tasks.filter((x) => x.status === st).length}</em></span>`).join("")}<span class="dispatch-seat">${tHtml("待审批")}<em>${tasks.filter((x) => x.approval === "pending").length}</em></span></div>
-          <div class="account-section-title">${tHtml("席位负载")}</div>
-          <div class="dispatch-seats">${(() => { const by = new Map<string, { n: number; sum: number }>(); for (const x of tasks.filter((y) => y.status !== "done")) { const k = x.assignee || t("未指派"); const v = by.get(k) ?? { n: 0, sum: 0 }; v.n += 1; v.sum += x.progress; by.set(k, v); } return by.size ? [...by.entries()].map(([k, v]) => `<span class="dispatch-seat">${escapeHtml(k)}<em>${tHtml("{0} 单 · 均 {1}%", v.n, Math.round(v.sum / v.n))}</em></span>`).join("") : `<span class="modal-hint">${tHtml("暂无在办任务")}</span>`; })()}</div>
-          <div class="account-section-title">${tHtml("派单")}</div>
-          <div class="dispatch-new-row">
-            <input id="dispatch-new-title" class="modal-input" maxlength="120" placeholder="${tHtml("新任务标题")}" value="${escapeHtml(modal.newTitle)}" />
-            <input id="dispatch-new-assignee" class="modal-input" maxlength="40" placeholder="${tHtml("负责人/席位")}" value="${escapeHtml(modal.newAssignee)}" list="dispatch-seat-list" />
-            <datalist id="dispatch-seat-list">${allSeats.map((x) => `<option value="${escapeHtml(x.label.split(" · ")[0])}"></option>`).join("")}</datalist>
-            <button id="dispatch-add-btn" class="btn primary" type="button">${tHtml("派单")}</button>
-          </div>
-          <div class="dispatch-seats">
-            <button class="mini-btn" data-dispatch-template="research" type="button">${tHtml("模板：调研报告")}</button>
-            <button class="mini-btn" data-dispatch-template="dev" type="button">${tHtml("模板：开发交付")}</button>
-            <button class="mini-btn" data-dispatch-template="review" type="button">${tHtml("模板：评审验收")}</button>
-            <button class="mini-btn ${modal.view !== "board" ? "primary-text" : ""}" data-dispatch-view="list" type="button">${tHtml("列表")}</button>
-            <button class="mini-btn ${modal.view === "board" ? "primary-text" : ""}" data-dispatch-view="board" type="button">${tHtml("看板")}</button>
-            <button class="mini-btn" id="dispatch-brief-btn" type="button">${tHtml("生成简报/日报")}</button>
-          </div>
-          <div class="dispatch-new-row">
-            <textarea id="dispatch-batch" class="modal-input" rows="2" placeholder="${tHtml("批量派单：每行一个任务，可写 标题 @负责人")}">${escapeHtml(modal.batchText ?? "")}</textarea>
-            <button id="dispatch-batch-btn" class="btn" type="button">${tHtml("批量派单")}</button>
-          </div>
-          ${modal.briefText ? `<textarea class="modal-input" rows="6" readonly>${escapeHtml(modal.briefText)}</textarea>` : ""}
-          <div class="account-section-title">${tHtml("任务")}</div>
-          <div class="dispatch-task-list">
-            ${tasks.length ? tasks.map((task) => `
-              <div class="dispatch-task is-${task.status}">
-                <div class="dispatch-task-head">
-                  <strong>${escapeHtml(task.title)}</strong>
-                  <span class="dispatch-task-meta">${task.parentId ? tHtml("子任务 · ") : ""}${escapeHtml(task.assignee || t("未指派"))} · ${tHtml("更新于 {0}", fmtTime(task.updatedAtMs))}${task.approval === "pending" ? tHtml(" · 待审批") : task.approval === "approved" ? tHtml(" · 已批准") : task.approval === "rejected" ? tHtml(" · 已驳回") : ""}</span>
-                  <button class="mini-btn" data-dispatch-sub="${escapeHtml(task.id)}" type="button">${tHtml("拆解")}</button>
-                  ${task.status === "review" || task.approval === "pending" ? `<button class="mini-btn" data-dispatch-approve="${escapeHtml(task.id)}" type="button">${tHtml("批准")}</button><button class="mini-btn danger" data-dispatch-reject="${escapeHtml(task.id)}" type="button">${tHtml("驳回")}</button>` : ""}
-                  <button class="mini-btn danger" data-dispatch-del="${escapeHtml(task.id)}" type="button">${tHtml("删除")}</button>
-                </div>
-                <div class="dispatch-task-controls">
-                  <select class="modal-input dispatch-status" data-dispatch-status="${escapeHtml(task.id)}">
-                    ${(Object.keys(statusLabel) as DispatchTaskStatus[]).map((st) => `<option value="${st}" ${task.status === st ? "selected" : ""}>${escapeHtml(statusLabel[st])}</option>`).join("")}
-                  </select>
-                  <input type="range" min="0" max="100" step="5" value="${task.progress}" data-dispatch-progress="${escapeHtml(task.id)}" aria-label="${tHtml("进度百分比")}" />
-                  <span class="dispatch-pct">${task.progress}%</span>
-                </div>
-                <div class="dispatch-progress-track"><div class="dispatch-progress-fill" style="width:${task.progress}%"></div></div>
-                ${(task.log ?? []).length ? `<div class="modal-hint">${(task.log ?? []).slice(0, 3).map((l) => escapeHtml(`${new Date(l.atMs).toLocaleString()} ${l.text}`)).join("<br/>")}</div>` : ""}
-              </div>`).join("") : `<div class="modal-hint">${tHtml("暂无任务，在上方派单")}</div>`}
-            ${modal.view === "board" ? `<div class="dispatch-seats">${(Object.keys(statusLabel) as DispatchTaskStatus[]).map((st) => `<span class="dispatch-seat">${escapeHtml(statusLabel[st])}<em>${tasks.filter((x) => x.status === st).map((x) => `${escapeHtml(x.title)} ${x.progress}%`).join("；") || "—"}</em></span>`).join("")}</div>` : ""}
-          </div>
+      <div class="${modalOverlayClass()} dp-overlay" role="dialog" aria-modal="true">
+        <div class="modal-card dispatch-card dispatch-full">
           ${renderDispatchBackendPanel()}
-          <div class="modal-footer"><button id="modal-cancel-btn" class="btn primary" type="button">${tHtml("关闭")}</button></div>
         </div>
       </div>`;
   }
@@ -14352,46 +14274,58 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       ["start-service", t("启动服务"), true],
       ["stop-service", t("停止服务"), true],
       ["restart-service", t("重启服务"), true],
-      ["reboot", t("重启服务器"), true],
-      ["shutdown", t("关机"), true],
+      // reboot/shutdown 无 Altare 契约：不提供动作（见下方禁用标注）。
     ];
     const pendingLabel = actions.find(([id]) => id === m.pendingAction)?.[1] || "";
     return `
       <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
-        <div class="modal-card dispatch-card">
+        <div class="modal-card dispatch-card server-card">
           <div class="modal-title">${tHtml("服务器控制面板")}</div>
           <div class="modal-desc">${tHtml("操作者：{0}（本机账号已登录）", escapeHtml(session.username))}</div>
-          <div class="modal-hint">${tHtml("真实连接：填写后端地址与令牌后，状态/资源/日志与启停均调用后端接口（GET /api/status、GET /api/logs、POST /api/actions/{动作}，Bearer 令牌）。未配置或调用失败如实报错，不模拟数据。")}</div>
+          <div class="modal-hint">${tHtml("真实连接（Altare 契约）：GET /api/status（状态/资源）、GET /api/logs（日志）、GET /api/files（文件）、POST /api/control {action:start|stop|restart}（启停），Bearer 令牌。真实 Altare 地址/凭据未预置：填入后端地址与令牌后点「一键联调」实测四接口。未配置或调用失败如实报错，不模拟数据；401/403 锁门不展示数据。")}</div>
           <div class="account-section-title">${tHtml("服务器")}</div>
           <div class="dispatch-seats">
-            <span class="dispatch-seat"><span class="dispatch-dot"></span>${escapeHtml(m.endpointName || t("未命名服务器"))}<em>${m.endpointUrl ? tHtml("已配置地址") : tHtml("未配置")}</em></span>
+            <span class="dispatch-seat"><span class="dispatch-dot"></span>${escapeHtml(m.endpointName || "baxter")}<em>${m.endpointUrl ? tHtml("已配置地址") : tHtml("地址未填（填入后一键联调）")}</em></span>
             <span class="modal-hint">${hasServerTokenEncrypted() || m.tokenDraft ? tHtml("令牌已加密保存（本机）") : tHtml("令牌未保存")}</span>
           </div>
           ${m.locked ? `<div class="update-hint-box">${tHtml("已锁门（401/403）：不展示状态数据，不回退模拟。请检查令牌后重试。")}</div>` : ""}
           ${m.modeLabel && !m.locked ? `<div class="dispatch-seats"><span class="dispatch-seat">${tHtml("数据标注")}<em>${escapeHtml(m.modeLabel)}</em></span>${m.desktopUrl ? `<button class="mini-btn" id="server-desktop-btn" type="button">${tHtml("桌面入口（授权 HTTPS）")}</button>` : `<span class="modal-hint">${tHtml("桌面入口未启用（需后端 ready + 授权 HTTPS 无凭据）")}</span>`}</div>` : ""}
           ${m.snapshotText && !m.locked ? `<div class="modal-hint">${tHtml("快照（只读）：{0}", escapeHtml(m.snapshotText))}</div>` : ""}
-          ${m.resultText && !m.locked ? `<textarea class="modal-input" rows="7" readonly>${escapeHtml(m.resultText)}</textarea>` : ""}
+          ${!m.locked && (m.statusText || m.logsText || m.filesText || m.resultText) ? `
+          <div class="server-sections">
+            <section><div class="account-section-title">${tHtml("状态 / 资源（GET /api/status）")}</div>
+              <textarea class="modal-input" rows="6" readonly>${escapeHtml(m.statusText || t("尚未拉取"))}</textarea></section>
+            <section><div class="account-section-title">${tHtml("日志（GET /api/logs）")}</div>
+              <textarea class="modal-input" rows="6" readonly>${escapeHtml(m.logsText || t("尚未拉取"))}</textarea></section>
+            <section><div class="account-section-title">${tHtml("文件（GET /api/files）")}</div>
+              <textarea class="modal-input" rows="6" readonly>${escapeHtml(m.filesText || t("尚未拉取"))}</textarea></section>
+            ${m.resultText ? `<section><div class="account-section-title">${tHtml("控制结果（POST /api/control）")}</div>
+              <textarea class="modal-input" rows="4" readonly>${escapeHtml(m.resultText)}</textarea></section>` : ""}
+          </div>` : ""}
           <div class="account-section-title">${tHtml("后端配置")}</div>
           <div class="dispatch-new-row">
-            <input id="server-name-input" class="modal-input" maxlength="60" placeholder="${tHtml("服务器名称")}" value="${escapeHtml(m.endpointName)}" />
-            <input id="server-url-input" class="modal-input" maxlength="260" placeholder="${tHtml("后端地址 https://…")}" value="${escapeHtml(m.endpointUrl)}" autocomplete="off" spellcheck="false" />
+            <input id="server-name-input" class="modal-input" maxlength="60" placeholder="${tHtml("服务器名称（预置 baxter）")}" value="${escapeHtml(m.endpointName)}" />
+            <input id="server-url-input" class="modal-input" maxlength="260" placeholder="${tHtml("后端地址 https://…（真实 Altare 地址填这里）")}" value="${escapeHtml(m.endpointUrl)}" autocomplete="off" spellcheck="false" />
           </div>
           <div class="dispatch-new-row">
-            <input id="server-token-input" class="modal-input" type="password" maxlength="512" placeholder="${m.tokenDraft ? tHtml("已输入凭据（仅本次会话内存，不回显、不保存；重新输入可替换）") : tHtml("访问凭据（仅本次会话内存，不保存、不明文显示）")}" value="" autocomplete="off" />
+            <input id="server-token-input" class="modal-input" type="password" maxlength="512" placeholder="${m.tokenDraft ? tHtml("令牌已加密保存（本机 AES-GCM，不回显；重新输入可替换）") : tHtml("访问令牌（加密保存本机，不回显、不进日志）")}" value="" autocomplete="off" />
             <button id="server-save-config-btn" class="btn" type="button">${tHtml("保存并加密令牌")}</button>
-            <button id="server-test-btn" class="btn primary" type="button" ${m.busy ? "disabled" : ""}>${m.busy ? tHtml("连接中...") : tHtml("测试连接/拉取状态")}</button>
+            <button id="server-test-btn" class="btn primary" type="button" ${m.busy ? "disabled" : ""}>${m.busy ? tHtml("连接中...") : tHtml("一键联调（status/logs/files）")}</button>
           </div>
+          <div class="modal-hint">${tHtml("配置持久化：服务器名/地址存本机 localStorage 并纳入账号同步范围（随账号配置同步）；令牌仅 AES-GCM 加密存本机、不回显、不随同步明文传输。")}</div>
           <div class="account-section-title">${tHtml("动作")}</div>
           <div class="dispatch-seats">
             ${actions.map(([id, label, high]) => `<button class="mini-btn ${high ? "danger" : ""}" data-server-action="${id}" type="button">${escapeHtml(label)}${high ? tHtml("（高风险）") : ""}</button>`).join("")}
+            <button class="mini-btn" type="button" disabled title="${tHtml("无 Altare 契约，已禁用")}">${tHtml("重启服务器（无契约，禁用）")}</button>
+            <button class="mini-btn" type="button" disabled title="${tHtml("无 Altare 契约，已禁用")}">${tHtml("关机（无契约，禁用）")}</button>
           </div>
           ${m.pendingAction ? `
           <div class="sync-section">
             <div class="sync-section-title">${tHtml("二次确认：{0}", escapeHtml(pendingLabel))}</div>
-            <div class="modal-hint">${tHtml("二次确认：对服务器「{0}」执行「{1}」。确认后将真实调用后端并写入审计；取消不发送任何请求。请输入「确认执行」并勾选审批确认。", escapeHtml(m.endpointName || t("未命名服务器")), escapeHtml(pendingLabel))}</div>
+            <div class="modal-hint">${tHtml("二次确认：对服务器「{0}」执行「{1}」。确认后将真实调用后端并写入审计；取消不发送任何请求。请输入「确认执行 {2}」点名服务器并勾选审批确认。", escapeHtml(m.endpointName || "baxter"), escapeHtml(pendingLabel), escapeHtml(m.endpointName || "baxter"))}</div>
             <label class="sync-relay-toggle"><input id="server-confirm-check" type="checkbox" ${m.confirmChecked ? "checked" : ""} /><span>${tHtml("已获得审批 / 本人确认承担该动作后果")}</span></label>
             <div class="dispatch-new-row">
-              <input id="server-confirm-text" class="modal-input" maxlength="20" placeholder="${tHtml("输入：确认执行")}" value="${escapeHtml(m.confirmText)}" autocomplete="off" />
+              <input id="server-confirm-text" class="modal-input" maxlength="40" placeholder="${tHtml("输入：确认执行 {0}", escapeHtml(m.endpointName || "baxter"))}" value="${escapeHtml(m.confirmText)}" autocomplete="off" />
               <button id="server-confirm-btn" class="btn primary" type="button">${tHtml("确认")}</button>
               <button id="server-confirm-cancel-btn" class="btn" type="button">${tHtml("取消")}</button>
             </div>
@@ -23850,118 +23784,21 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   }
 
   document.querySelector("#open-dispatch-btn")?.addEventListener("click", () => {
-    if (modal.kind === "none") { void setModal({ kind: "dispatch", newTitle: "", newAssignee: "" }); void loadDispatchBoard(() => render()); }
+    if (modal.kind === "none") { void setModal({ kind: "dispatch" }); void loadDispatchBoard(() => render()); }
   });
 
   if (modal.kind === "dispatch") {
-    const cur = modal;
-    document.querySelector<HTMLInputElement>("#dispatch-new-title")?.addEventListener("input", (ev) => {
-      cur.newTitle = (ev.currentTarget as HTMLInputElement).value;
-    });
-    document.querySelector<HTMLInputElement>("#dispatch-new-assignee")?.addEventListener("input", (ev) => {
-      cur.newAssignee = (ev.currentTarget as HTMLInputElement).value;
-    });
-    document.querySelector("#dispatch-add-btn")?.addEventListener("click", () => {
-      const title = cur.newTitle.trim();
-      if (!title) return;
-      const tasks = loadDispatchTasks();
-      tasks.unshift({
-        id: `task-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
-        title, assignee: cur.newAssignee.trim(), status: "todo", progress: 0, updatedAtMs: Date.now(),
-        createdAtMs: Date.now(), log: [{ atMs: Date.now(), text: `派单给 ${cur.newAssignee.trim() || "未指派"}` }],
-      });
-      saveDispatchTasks(tasks);
-      cur.newTitle = "";
-      render();
-    });
-    document.querySelectorAll<HTMLSelectElement>("[data-dispatch-status]").forEach((sel) => {
-      sel.addEventListener("change", () => {
-        const tasks = loadDispatchTasks();
-        const task = tasks.find((x) => x.id === sel.dataset.dispatchStatus);
-        if (!task) return;
-        task.status = sel.value as DispatchTaskStatus;
-        if (task.status === "done") task.progress = 100;
-        if (task.status === "review") task.approval = "pending";
-        task.log = [{ atMs: Date.now(), text: `状态 → ${task.status}（${task.progress}%）` }, ...(task.log ?? [])].slice(0, 30);
-        task.updatedAtMs = Date.now();
-        saveDispatchTasks(tasks);
-        render();
-      });
-    });
-    document.querySelectorAll<HTMLInputElement>("[data-dispatch-progress]").forEach((range) => {
-      range.addEventListener("change", () => {
-        const tasks = loadDispatchTasks();
-        const task = tasks.find((x) => x.id === range.dataset.dispatchProgress);
-        if (!task) return;
-        task.progress = Math.max(0, Math.min(100, Number(range.value) || 0));
-        if (task.progress >= 100) task.status = "done";
-        else if (task.progress > 0 && task.status === "todo") task.status = "doing";
-        task.log = [{ atMs: Date.now(), text: `进度 → ${task.progress}%` }, ...(task.log ?? [])].slice(0, 30);
-        task.updatedAtMs = Date.now();
-        saveDispatchTasks(tasks);
-        render();
-      });
-    });
-    document.querySelectorAll<HTMLButtonElement>("[data-dispatch-del]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        saveDispatchTasks(loadDispatchTasks().filter((x) => x.id !== btn.dataset.dispatchDel && x.parentId !== btn.dataset.dispatchDel));
-        render();
-      });
-    });
-    const mkTask = (title: string, assignee = "", parentId: string | null = null) => ({
-      id: `task-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
-      title: title.slice(0, 120), assignee, status: "todo" as DispatchTaskStatus, progress: 0,
-      updatedAtMs: Date.now(), createdAtMs: Date.now(), parentId,
-      log: [{ atMs: Date.now(), text: parentId ? "拆解子任务创建" : "派单创建" }],
-    });
-    document.querySelectorAll<HTMLButtonElement>("[data-dispatch-sub]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const tasks = loadDispatchTasks(); const parent = tasks.find((x) => x.id === btn.dataset.dispatchSub);
-        if (!parent) return;
-        tasks.unshift(mkTask(`${parent.title} · 子任务${tasks.filter((x) => x.parentId === parent.id).length + 1}`, parent.assignee, parent.id));
-        saveDispatchTasks(tasks); render();
-      });
-    });
-    const decide = (id: string | undefined, ok: boolean) => {
-      const tasks = loadDispatchTasks(); const task = tasks.find((x) => x.id === id); if (!task) return;
-      task.approval = ok ? "approved" : "rejected";
-      task.status = ok ? "done" : "doing"; if (ok) task.progress = 100;
-      task.log = [{ atMs: Date.now(), text: ok ? "审批批准 → 已完成" : "审批驳回 → 继续执行" }, ...(task.log ?? [])].slice(0, 30);
-      task.updatedAtMs = Date.now(); saveDispatchTasks(tasks); render();
-    };
-    document.querySelectorAll<HTMLButtonElement>("[data-dispatch-approve]").forEach((b) => b.addEventListener("click", () => decide(b.dataset.dispatchApprove, true)));
-    document.querySelectorAll<HTMLButtonElement>("[data-dispatch-reject]").forEach((b) => b.addEventListener("click", () => decide(b.dataset.dispatchReject, false)));
-    document.querySelectorAll<HTMLButtonElement>("[data-dispatch-view]").forEach((b) => b.addEventListener("click", () => { cur.view = b.dataset.dispatchView === "board" ? "board" : "list"; render(); }));
-    document.querySelectorAll<HTMLButtonElement>("[data-dispatch-template]").forEach((b) => b.addEventListener("click", () => {
-      const tpl: Record<string, string[]> = { research: ["调研：收集资料", "调研：对比分析", "调研：输出报告"], dev: ["开发：方案设计", "开发：实现", "开发：测试验收"], review: ["评审：初稿", "评审：互评打分", "评审：综合定稿"] };
-      const items = tpl[b.dataset.dispatchTemplate ?? ""] ?? [];
-      saveDispatchTasks([...items.map((x) => mkTask(x, cur.newAssignee.trim())), ...loadDispatchTasks()]); render();
-    }));
-    document.querySelector<HTMLTextAreaElement>("#dispatch-batch")?.addEventListener("input", (ev) => { cur.batchText = (ev.currentTarget as HTMLTextAreaElement).value; });
-    document.querySelector("#dispatch-batch-btn")?.addEventListener("click", () => {
-      const lines = (cur.batchText ?? "").split(/\r?\n/).map((x) => x.trim()).filter(Boolean).slice(0, 50);
-      if (!lines.length) return;
-      const made = lines.map((line) => { const m = line.match(/^(.*?)\s*@([^@]+)$/); return mkTask(m ? m[1].trim() : line, m ? m[2].trim() : cur.newAssignee.trim()); });
-      saveDispatchTasks([...made, ...loadDispatchTasks()]); cur.batchText = ""; render();
-    });
-    document.querySelector("#dispatch-brief-btn")?.addEventListener("click", () => {
-      const tasks = loadDispatchTasks();
-      const avg = tasks.length ? Math.round(tasks.reduce((n, x) => n + x.progress, 0) / tasks.length) : 0;
-      cur.briefText = [`AI 调度台日报 ${new Date().toLocaleString()}`, `任务 ${tasks.length} · 平均进度 ${avg}% · 阻塞 ${tasks.filter((x) => x.status === "blocked").length} · 待审批 ${tasks.filter((x) => x.approval === "pending").length}`,
-        ...tasks.map((x) => `- [${x.status}] ${x.title} @${x.assignee || "未指派"} ${x.progress}%`)].join("\n");
-      render();
-    });
     bindDispatchBackendPanel(() => render());
   }
 
 
   document.querySelector("#open-server-control-btn")?.addEventListener("click", () => {
     if (modal.kind !== "none" || !loadMrySession()) return;
-    let name = "";
+    let name = "baxter"; // 预置服务器名
     let url = "";
     try {
       const cfg = JSON.parse(localStorage.getItem("mrylabs.serverEndpoint.v1") || "{}");
-      name = String(cfg.name || "");
+      name = String(cfg.name || "baxter");
       url = String(cfg.url || "");
     } catch {
     }
@@ -24013,55 +23850,57 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       try {
         localStorage.setItem(
           "mrylabs.serverEndpoint.v1",
-          JSON.stringify({ name: cur.endpointName.trim(), url })
+          JSON.stringify({ name: cur.endpointName.trim() || "baxter", url })
         );
       } catch {
       }
       await saveServerTokenEncrypted(cur.tokenDraft.trim());
-      cur.hint = t("已保存名称/地址，令牌已 AES-GCM 加密存本机（不回显、不进日志）。点「测试连接」拉取真实状态。");
+      cur.hint = t("已保存名称/地址，令牌已 AES-GCM 加密存本机（不回显、不进日志）。点「一键联调」实测 status/logs/files。");
       render();
     });
     const callServer = async (action: string, label: string): Promise<boolean> => {
-      if (!cur.endpointUrl.trim()) { cur.hint = t("请先填写后端地址并保存"); render(); return false; }
-      cur.busy = true; cur.hint = undefined; render();
-      // Altare contract ops go through server_console_request (mode/lock
-      // semantics in Rust); reboot/shutdown stay on the legacy endpoint.
+      if (!cur.endpointUrl.trim()) {
+        cur.hint = t("真实 Altare 地址未填：填入后端地址与令牌后点「一键联调」（不编造地址、不模拟数据）");
+        render(); return false;
+      }
+      // Altare 契约唯一通道：GET /api/status|logs|files，
+      // POST /api/control {action:start|stop|restart}（mode/锁门语义在 Rust）。
+      // reboot/shutdown 无契约，界面已禁用，这里也不发请求。
       const altareOp: Record<string, string> = {
         status: "status", logs: "logs", files: "files",
         "start-service": "control:start", "stop-service": "control:stop",
         "restart-service": "control:restart",
       };
+      if (!altareOp[action]) {
+        cur.hint = t("动作 {0} 无 Altare 契约，已禁用，未发送请求", action);
+        render(); return false;
+      }
+      cur.busy = true; cur.hint = undefined; render();
       try {
-        if (altareOp[action]) {
-          const r = await invoke<{
-            outcome: string; modeLabel: string; locked: boolean; realSuccess: boolean;
-            data: unknown; desktopUrl: string | null; snapshot: unknown; message: string;
-          }>("server_console_request", {
-            baseUrl: cur.endpointUrl.trim(), token: cur.tokenDraft.trim(),
-            op: altareOp[action], serverName: cur.endpointName.trim() || t("未命名服务器"),
-            confirmed: action.includes("service"),
-          });
-          cur.modeLabel = r.modeLabel;
-          cur.locked = r.locked;
-          cur.desktopUrl = r.desktopUrl ?? undefined;
-          cur.snapshotText = r.snapshot ? JSON.stringify(r.snapshot).slice(0, 400) : undefined;
-          cur.resultText = r.locked || r.data == null ? "" : JSON.stringify(r.data, null, 2).slice(0, 8000);
-          cur.hint = r.realSuccess
-            ? t("{0}成功（真实后端 mode=live）", label)
-            : t("{0}：{1}", label, r.message);
-          writeServerAudit(label, `${r.outcome} ${r.modeLabel}`);
-          return r.realSuccess;
-        }
-        const out = await invoke<string>("server_control_request", { baseUrl: cur.endpointUrl.trim(), token: cur.tokenDraft.trim(), action });
-        let pretty = out;
-        try { pretty = JSON.stringify(JSON.parse(out), null, 2); } catch { /* plain text */ }
-        cur.resultText = pretty.slice(0, 8000);
-        cur.modeLabel = t("mode 未确认");
-        cur.hint = t("{0}：后端已响应（mode 未确认，不报真实成功）", label);
-        writeServerAudit(label, t("已执行：后端响应，mode 未确认"));
-        return false;
+        const r = await invoke<{
+          outcome: string; modeLabel: string; locked: boolean; realSuccess: boolean;
+          data: unknown; desktopUrl: string | null; snapshot: unknown; message: string;
+        }>("server_console_request", {
+          baseUrl: cur.endpointUrl.trim(), token: cur.tokenDraft.trim(),
+          op: altareOp[action], serverName: cur.endpointName.trim() || "baxter",
+          confirmed: action.includes("service"),
+        });
+        cur.modeLabel = r.modeLabel;
+        cur.locked = r.locked;
+        cur.desktopUrl = r.desktopUrl ?? undefined;
+        cur.snapshotText = r.snapshot ? JSON.stringify(r.snapshot).slice(0, 400) : undefined;
+        const text = r.locked || r.data == null ? "" : JSON.stringify(r.data, null, 2).slice(0, 8000);
+        if (action === "status") cur.statusText = text;
+        else if (action === "logs") cur.logsText = text;
+        else if (action === "files") cur.filesText = text;
+        else cur.resultText = text;
+        if (r.locked) { cur.statusText = ""; cur.logsText = ""; cur.filesText = ""; cur.resultText = ""; }
+        cur.hint = r.realSuccess
+          ? t("{0}成功（真实后端 mode=live）", label)
+          : t("{0}：{1}", label, r.message);
+        writeServerAudit(label, `${r.outcome} ${r.modeLabel}`);
+        return r.realSuccess;
       } catch (err) {
-        cur.resultText = "";
         cur.hint = t("{0}失败：{1}", label, String(err));
         writeServerAudit(label, t("失败：{0}", String(err).slice(0, 160)));
         return false;
@@ -24072,7 +23911,17 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         void invoke("open_external_url", { url: cur.desktopUrl }).catch(() => {});
       }
     });
-    document.querySelector("#server-test-btn")?.addEventListener("click", () => { void callServer("status", t("拉取状态")); });
+    document.querySelector("#server-test-btn")?.addEventListener("click", async () => {
+      // 一键联调：只读三接口顺序实测；control 启停仍走二次确认点名 baxter。
+      const results: string[] = [];
+      for (const [action, label] of [["status", t("状态/资源")], ["logs", t("日志")], ["files", t("文件")]] as const) {
+        const ok = await callServer(action, label);
+        results.push(`${label}:${ok ? "live" : cur.locked ? "401锁门" : "未确认/失败"}`);
+        if (cur.locked) break;
+      }
+      cur.hint = t("一键联调结果：{0}（{1}）", results.join(" · "), cur.modeLabel || t("mode 未确认"));
+      render();
+    });
     document.querySelectorAll<HTMLButtonElement>("[data-server-action]").forEach((btn) => {
       btn.addEventListener("click", () => {
         if (!loadMrySession()) return;
@@ -24097,14 +23946,15 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
     document.querySelector("#server-confirm-btn")?.addEventListener("click", async () => {
       if (!loadMrySession() || !cur.pendingAction) return;
-      if (!cur.confirmChecked || cur.confirmText.trim() !== "确认执行") {
-        cur.hint = t("二次确认未完成：请勾选审批确认并输入「确认执行」。");
+      const serverName = cur.endpointName.trim() || "baxter";
+      if (!cur.confirmChecked || cur.confirmText.trim() !== `确认执行 ${serverName}`) {
+        cur.hint = t("二次确认未完成：请勾选审批确认并输入「确认执行 {0}」点名服务器。", serverName);
         render();
         return;
       }
       const actionLabels: Record<string, string> = {
         "start-service": t("启动服务"), "stop-service": t("停止服务"),
-        "restart-service": t("重启服务"), reboot: t("重启服务器"), shutdown: t("关机"),
+        "restart-service": t("重启服务"),
       };
       const action = cur.pendingAction;
       cur.pendingAction = ""; cur.confirmText = ""; cur.confirmChecked = false;
