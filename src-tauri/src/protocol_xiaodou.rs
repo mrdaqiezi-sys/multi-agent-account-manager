@@ -1863,29 +1863,70 @@ fn map_qr_status(status_val: &Value) -> &'static str {
   }
 }
 
+/// Warm up passport cookies (ttwid / passport_csrf_token etc.) before asking
+/// for a QR code. Bare get_qrcode requests with no cookie jar are exactly
+/// what Doubao's zero-trust check rejects with error 2156 ("服务繁忙") on
+/// risk-controlled networks; a real browser always carries these cookies.
+async fn bootstrap_qr_cookie_header(client: &reqwest::Client) -> String {
+  let mut cookie_map = BTreeMap::<(String, String), ImportedCookieSpec>::new();
+  for (url, referer) in [
+    (format!("{XIAODOU_WEB_ORIGIN}/"), format!("{XIAODOU_WEB_ORIGIN}/")),
+    (
+      format!("{XIAODOU_ACCOUNTS_ORIGIN}/passport/safe/csrf_token/?aid=497858&account_sdk_source=web"),
+      format!("{XIAODOU_ACCOUNTS_ORIGIN}/"),
+    ),
+  ] {
+    if let Ok(resp) = client
+      .get(&url)
+      .header(USER_AGENT, CHROME_UA)
+      .header(ACCEPT, "application/json, text/javascript, */*")
+      .header("Accept-Language", "zh-CN,zh;q=0.9")
+      .header("Referer", referer)
+      .send()
+      .await
+    {
+      collect_set_cookies(resp.headers(), ".doubao.com", &mut cookie_map);
+    }
+  }
+  cookie_map_to_header(&cookie_map)
+}
+
 pub async fn create_qr_login(proxy_url: Option<&url::Url>) -> Result<XiaodouQrSession, String> {
   let client = build_qr_http_client(proxy_url)?;
+  let cookie_header = bootstrap_qr_cookie_header(&client).await;
+  // Web passport endpoints expect the full account-SDK query set (same as
+  // the SMS flow's base_passport_web_query), not just aid+service.
+  let web_qs = "aid=497858&account_sdk_source=web&account_app_language=zh-CN&language=zh&is_from_ttaccountsdk=1&passport_jssdk_type=lite&passport_jssdk_version=5.1.4&service=https%3A%2F%2Fwww.doubao.com&next=https%3A%2F%2Fwww.doubao.com";
   let endpoints = [
     (
       format!("{XIAODOU_API_ORIGIN}/passport/mobile/get_qrcode/?aid={XIAODOU_AID}&service=https%3A%2F%2Fwww.doubao.com&next=https%3A%2F%2Fwww.doubao.com"),
       XIAODOU_UA,
+      format!("{XIAODOU_WEB_ORIGIN}/"),
     ),
     (
-      format!("{XIAODOU_WEB_ORIGIN}/passport/web/get_qrcode/?aid=497858&service=https%3A%2F%2Fwww.doubao.com&next=https%3A%2F%2Fwww.doubao.com&account_sdk_source=web"),
+      format!("{XIAODOU_ACCOUNTS_ORIGIN}/passport/web/get_qrcode/?{web_qs}"),
       CHROME_UA,
+      format!("{XIAODOU_ACCOUNTS_ORIGIN}/"),
+    ),
+    (
+      format!("{XIAODOU_WEB_ORIGIN}/passport/web/get_qrcode/?{web_qs}"),
+      CHROME_UA,
+      format!("{XIAODOU_WEB_ORIGIN}/"),
     ),
   ];
 
   let mut last_err = String::new();
-  for (url, ua) in endpoints {
-    let resp = match client
+  for (url, ua, referer) in endpoints {
+    let mut req = client
       .get(&url)
       .header(USER_AGENT, ua)
-      .header(ACCEPT, "application/json")
-      .header("Referer", "https://www.doubao.com/")
-      .send()
-      .await
-    {
+      .header(ACCEPT, "application/json, text/javascript")
+      .header("Accept-Language", "zh-CN,zh;q=0.9")
+      .header("Referer", referer);
+    if !cookie_header.is_empty() {
+      req = req.header(COOKIE, cookie_header.clone());
+    }
+    let resp = match req.send().await {
       Ok(r) => r,
       Err(e) => {
         last_err = format!("请求小豆二维码失败: {e}");
@@ -1921,7 +1962,14 @@ pub async fn create_qr_login(proxy_url: Option<&url::Url>) -> Result<XiaodouQrSe
       .get("description")
       .and_then(|v| v.as_str())
       .unwrap_or("获取二维码失败");
-    last_err = format!("{desc} ({err_code})");
+    last_err = if err_code == 2156 {
+      // 2156 is Doubao's zero-trust / risk-control rejection, not a busy
+      // server: the request IP (often the account's proxy node) or device
+      // fingerprint was flagged. Retrying on the same network rarely helps.
+      "豆包安全校验拦截了二维码请求 (2156)：当前网络/代理 IP 被风控，请换网络、关闭或更换该账号代理后重试，或改用「手机号验证码」「网页隔离模式」登录".to_string()
+    } else {
+      format!("{desc} ({err_code})")
+    };
   }
   Err(if last_err.is_empty() {
     "获取小豆登录二维码失败".to_string()
