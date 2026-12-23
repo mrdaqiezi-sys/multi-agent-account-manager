@@ -44,6 +44,10 @@ fn default_silent_sync_interval_mins() -> u16 {
   15
 }
 
+fn default_account_guard_min_interval_secs() -> u16 {
+  10
+}
+
 /// Sentinel sent to the frontend instead of real secrets. Saving settings
 /// with this value keeps the stored secret unchanged.
 pub const SECRET_MASK: &str = "********";
@@ -831,6 +835,11 @@ pub struct AppSettings {
   pub translation_secondary_lang: String,
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub translation_muse_uuids: Vec<String>,
+  /// 账号风控防护（防封号）：限频 + 异常冷却 + 代理一致性提醒，三端一致。
+  #[serde(default = "default_true")]
+  pub account_guard_enabled: bool,
+  #[serde(default = "default_account_guard_min_interval_secs")]
+  pub account_guard_min_interval_secs: u16,
 }
 
 impl Default for AppSettings {
@@ -869,6 +878,8 @@ impl Default for AppSettings {
       translation_target_lang: default_translation_target_lang(),
       translation_secondary_lang: default_translation_secondary_lang(),
       translation_muse_uuids: Vec::new(),
+      account_guard_enabled: true,
+      account_guard_min_interval_secs: default_account_guard_min_interval_secs(),
     }
   }
 }
@@ -2349,6 +2360,20 @@ fn migrate_from_value(root: impl std::borrow::Borrow<Value>) -> Result<(Accounts
       .and_then(|v| v.as_u64())
     {
       settings.silent_sync_interval_mins = interval.min(120) as u16;
+    }
+    if let Some(guard) = settings_obj
+      .get("accountGuardEnabled")
+      .or_else(|| settings_obj.get("account_guard_enabled"))
+      .and_then(|v| v.as_bool())
+    {
+      settings.account_guard_enabled = guard;
+    }
+    if let Some(secs) = settings_obj
+      .get("accountGuardMinIntervalSecs")
+      .or_else(|| settings_obj.get("account_guard_min_interval_secs"))
+      .and_then(|v| v.as_u64())
+    {
+      settings.account_guard_min_interval_secs = secs.min(120) as u16;
     }
     if let Some(proto) = settings_obj
       .get("enableProtocolTransport")

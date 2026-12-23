@@ -199,6 +199,17 @@ import type {
   UpdateProgressEvent,
 } from "./types";
 import { GROUP_MODE_LABELS, recommendGroupMode } from "./group_mode_auto";
+import {
+  assessAccountRisks,
+  classifyRiskSignal,
+  formatCooldownRemaining,
+  guardAccountKey,
+  guardCheck,
+  loadGuardState,
+  recordRiskSignal,
+  recordSend,
+  saveGuardState,
+} from "./account_guard";
 
 type BatchCookieItemDraft = {
   alias: string;
@@ -654,6 +665,8 @@ type ModalMode =
       translationTargetLang: string;
       translationSecondaryLang: string;
       translationMuseUuids: string[];
+      accountGuardEnabled: boolean;
+      accountGuardMinIntervalSecs: number;
       broadcastChannel: string;
       broadcastPrompt: string;
       broadcastSending?: boolean;
@@ -2677,6 +2690,76 @@ function acceptSnapshot(nextSnap: ManagerSnapshot): boolean {
     return false;
   }
   snapshot = nextSnap;
+  scanAccountGuardSignals(nextSnap);
+  return true;
+}
+
+const guardNotifiedKeys = new Set<string>();
+
+/** 异常提醒：群聊回复出现限流/验证码/需登录时，自动冷却该账号并提醒一次。 */
+function scanAccountGuardSignals(snap: ManagerSnapshot): void {
+  if (snap.settings.accountGuardEnabled === false) return;
+  try {
+    const state = loadGuardState();
+    let changed = false;
+    const now = Date.now();
+    for (const group of snap.groupChats ?? []) {
+      for (const msg of group.messages ?? []) {
+        if (!msg.sender) continue;
+        if (msg.status !== "needs_auth" && msg.status !== "error") continue;
+        if (now - (msg.createdAtMs ?? 0) > 3600_000) continue;
+        const kind = classifyRiskSignal(`${msg.status} ${msg.content ?? ""} ${msg.error ?? ""} ${msg.stageLabel ?? ""}`);
+        if (!kind) continue;
+        const key = guardAccountKey(msg.sender.providerId, msg.sender.uuid);
+        const wasCooling = (state[key]?.cooldownUntilMs ?? 0) > now;
+        const until = recordRiskSignal(state, key, kind, now);
+        changed = true;
+        const notifyKey = `${key}:${kind}:${until}`;
+        if (!wasCooling && !guardNotifiedKeys.has(notifyKey)) {
+          guardNotifiedKeys.add(notifyKey);
+          const acc = snap.accounts.find(
+            (a) => a.providerId === msg.sender!.providerId && a.uuid === msg.sender!.uuid
+          );
+          snap.notice = `账号风控防护：「${acc?.alias ?? msg.sender.uuid}」出现${kind === "captcha" ? "验证码/风控验证" : kind === "rate_limited" ? "限流" : kind === "banned" ? "封禁提示" : "登录异常"}，已自动冷却${formatCooldownRemaining(until, now)}，请手动处理后再用`;
+        }
+      }
+    }
+    if (changed) saveGuardState(state);
+  } catch {
+    // 防护扫描失败不影响主流程
+  }
+}
+
+/** 发送前门控：冷却账号拦截、频率间隔等待。返回 false 表示拦截本次发送。 */
+async function accountGuardBeforeSend(keys: string[]): Promise<boolean> {
+  if (!snapshot || snapshot.settings.accountGuardEnabled === false || keys.length === 0) return true;
+  const state = loadGuardState();
+  const now = Date.now();
+  const { waitMs, blockedKeys } = guardCheck(
+    state,
+    keys,
+    snapshot.settings.accountGuardMinIntervalSecs ?? 10,
+    now
+  );
+  if (blockedKeys.length > 0) {
+    const names = blockedKeys.map((k) => {
+      const [providerId, uuid] = k.split(":");
+      return snapshot!.accounts.find((a) => a.providerId === providerId && a.uuid.toLowerCase() === uuid)?.alias ?? uuid;
+    });
+    const until = Math.max(...blockedKeys.map((k) => state[k]?.cooldownUntilMs ?? now));
+    snapshot = {
+      ...snapshot,
+      notice: `账号风控防护：${names.join("、")} 冷却中（剩余${formatCooldownRemaining(until, now)}），已拦截本次发送，请手动处理验证/登录后再试`,
+    };
+    render();
+    return false;
+  }
+  if (waitMs > 0) {
+    await new Promise((resolve) => setTimeout(resolve, Math.min(waitMs, 120_000)));
+  }
+  const after = loadGuardState();
+  for (const key of keys) recordSend(after, key, Date.now());
+  saveGuardState(after);
   return true;
 }
 let proLicenseStatus: ProLicenseStatusSnapshot | null = null;
@@ -9513,6 +9596,15 @@ async function callCommand(
     }
   }
   if (isGroupSendCmd) {
+    const gid = typeof args.groupId === "string" ? args.groupId : null;
+    const group = gid ? snapshot?.groupChats.find((g) => g.id === gid) : undefined;
+    const targets = Array.isArray(args.targetMembers) && args.targetMembers.length > 0
+      ? (args.targetMembers as AccountKey[])
+      : group?.members ?? [];
+    const guardOk = await accountGuardBeforeSend(
+      targets.map((m) => guardAccountKey(m.providerId, m.uuid))
+    );
+    if (!guardOk) return false;
     saveScrollPosition();
     try {
       const nextSnap = await invoke<ManagerSnapshot>(cmd, args);
@@ -11051,6 +11143,25 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         <input id="modal-ai-note-access-checkbox" class="setting-checkbox" type="checkbox" data-ai-note-access-toggle="1" ${state.settings.aiNoteAccessEnabled ? "checked" : ""} ${saving ? "disabled" : ""} />
       </label>
       <div class="modal-hint">${tHtml("开启后，所有单聊与群聊成员可自动新建/追加/读取笔记；改写或删除整篇笔记前仍需你点击确认。")}</div>
+      <label class="setting-row" for="modal-account-guard-checkbox">
+        <span class="setting-label">${tHtml("账号风控防护（防封号）")}</span>
+        <input id="modal-account-guard-checkbox" class="setting-checkbox" type="checkbox" ${modal.accountGuardEnabled ? "checked" : ""} ${saving ? "disabled" : ""} />
+      </label>
+      <div class="modal-hint">${tHtml("开启后：同账号发送限频、群发逐个间隔；检测到限流/验证码/登录异常自动冷却该账号并提醒；下方体检代理一致性。不绕平台规则，验证码请手动完成。")}</div>
+      <div class="setting-field">
+        <div class="setting-field-head">
+          <label class="modal-desc" for="modal-account-guard-interval-input">${tHtml("同账号最小发送间隔（秒）")}</label>
+        </div>
+        <input id="modal-account-guard-interval-input" class="modal-input" type="number" min="0" max="120" step="1" value="${escapeHtml(String(modal.accountGuardMinIntervalSecs))}" ${saving || !modal.accountGuardEnabled ? "disabled" : ""} />
+        <div class="modal-hint">${tHtml("默认 10 秒；设为 0 关闭限频（冷却仍生效）。Windows / Mac / 安卓一致。")}</div>
+      </div>
+      ${(() => {
+        if (!modal.accountGuardEnabled) return "";
+        const risks = assessAccountRisks(state.accounts, state.proxyPools ?? []);
+        if (risks.length === 0) return `<div class="modal-hint">${tHtml("代理一致性体检：未发现风险 ✓")}</div>`;
+        const icon = { high: "🔴", medium: "🟡", low: "🔵" } as const;
+        return `<div class="setting-field"><div class="setting-field-head"><span class="modal-desc">${tHtml("代理一致性体检（{0} 项风险）", risks.length)}</span></div>${risks.slice(0, 8).map((r) => `<div class="modal-hint">${icon[r.level]} ${escapeHtml(r.message)}</div>`).join("")}</div>`;
+      })()}
       ${!isMobile ? `
       <label class="setting-row" for="modal-isolate-proxy-checkbox">
         <span class="setting-label">${tHtml("同代理仅保活当前账号（防多号同 IP 限流）")}</span>
@@ -23452,6 +23563,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       translationTargetLang: state.settings.translationTargetLang || "zh-CN",
       translationSecondaryLang: state.settings.translationSecondaryLang || "en",
       translationMuseUuids: [...(state.settings.translationMuseUuids ?? [])],
+      accountGuardEnabled: state.settings.accountGuardEnabled ?? true,
+      accountGuardMinIntervalSecs: Math.max(0, Math.min(120, state.settings.accountGuardMinIntervalSecs ?? 10)),
       broadcastChannel: (() => {
         try {
           return localStorage.getItem(BROADCAST_CHANNEL_STORAGE_KEY) ?? "";
@@ -28244,6 +28357,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     try {
       for (const acc of targets) {
         try {
+          const guardOk = await accountGuardBeforeSend([guardAccountKey(acc.providerId, acc.uuid)]);
+          if (!guardOk) {
+            progress.failed += 1;
+            progress.errors.push(`${acc.alias || acc.uuid}: 风控冷却中，已跳过`);
+            continue;
+          }
           const nextSnap = await invoke<ManagerSnapshot>("send_direct_message", {
             providerId: acc.providerId,
             uuid: acc.uuid,
@@ -28254,6 +28373,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         } catch (err) {
           progress.failed += 1;
           progress.errors.push(`${acc.alias || acc.uuid}: ${String(err)}`);
+          const kind = classifyRiskSignal(String(err));
+          if (kind && snapshot?.settings.accountGuardEnabled !== false) {
+            const gs = loadGuardState();
+            recordRiskSignal(gs, guardAccountKey(acc.providerId, acc.uuid), kind, Date.now());
+            saveGuardState(gs);
+          }
         } finally {
           progress.done += 1;
           if (modal === currentModal) render();
@@ -28292,6 +28417,18 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
   });
 
+  document.querySelector<HTMLInputElement>("#modal-account-guard-checkbox")?.addEventListener("change", (ev) => {
+    if (modal.kind === "settings") {
+      modal.accountGuardEnabled = (ev.currentTarget as HTMLInputElement).checked;
+      render();
+    }
+  });
+  document.querySelector<HTMLInputElement>("#modal-account-guard-interval-input")?.addEventListener("change", (ev) => {
+    if (modal.kind === "settings") {
+      const parsed = Number((ev.currentTarget as HTMLInputElement).value);
+      modal.accountGuardMinIntervalSecs = Number.isFinite(parsed) ? Math.max(0, Math.min(120, Math.round(parsed))) : 10;
+    }
+  });
   document.querySelector<HTMLInputElement>("#modal-isolate-proxy-checkbox")?.addEventListener("change", (ev) => {
     if (modal.kind === "settings") {
       modal.isolateSameProxyKeepAlive = (ev.currentTarget as HTMLInputElement).checked;
@@ -30557,6 +30694,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           translationTargetLang: currentModal.translationTargetLang,
           translationSecondaryLang: currentModal.translationSecondaryLang,
           translationMuseUuids: currentModal.translationMuseUuids,
+          accountGuardEnabled: currentModal.accountGuardEnabled,
+          accountGuardMinIntervalSecs: currentModal.accountGuardMinIntervalSecs,
         });
         if (saved && bridgeChanged) {
           try {

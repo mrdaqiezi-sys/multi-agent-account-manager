@@ -1799,6 +1799,8 @@ async fn update_app_settings(
   translation_target_lang: Option<String>,
   translation_secondary_lang: Option<String>,
   translation_muse_uuids: Option<Vec<String>>,
+  account_guard_enabled: Option<bool>,
+  account_guard_min_interval_secs: Option<u16>,
 ) -> Result<ManagerSnapshot, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以修改应用设置".to_string());
@@ -1830,6 +1832,8 @@ async fn update_app_settings(
       translation_target_lang,
       translation_secondary_lang,
       translation_muse_uuids,
+      account_guard_enabled,
+      account_guard_min_interval_secs,
     )
     .await
 }

@@ -356,6 +356,8 @@ export interface AppSettings {
   translationTargetLang?: string;
   translationSecondaryLang?: string;
   translationMuseUuids?: string[];
+  accountGuardEnabled?: boolean;
+  accountGuardMinIntervalSecs?: number;
 }
 
 export type AppearanceDensity = "comfortable" | "compact";

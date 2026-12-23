@@ -3048,6 +3048,8 @@ impl SessionManager {
     translation_target_lang: Option<String>,
     translation_secondary_lang: Option<String>,
     translation_muse_uuids: Option<Vec<String>>,
+    account_guard_enabled: Option<bool>,
+    account_guard_min_interval_secs: Option<u16>,
   ) -> Result<ManagerSnapshot, String> {
     let shortcut = raw_shortcut.trim().to_string();
     if shortcut.chars().count() > 80 {
@@ -3207,6 +3209,11 @@ impl SessionManager {
       locked.store.settings.reply_sound_custom_name = next_custom_name;
       locked.store.settings.reply_sound_custom_data_url = next_custom_data;
       locked.store.settings.notify_only_when_background = next_notify_bg_only;
+      locked.store.settings.account_guard_enabled =
+        account_guard_enabled.unwrap_or(previous.account_guard_enabled);
+      locked.store.settings.account_guard_min_interval_secs = account_guard_min_interval_secs
+        .map(|v| v.min(120))
+        .unwrap_or(previous.account_guard_min_interval_secs);
       #[cfg(desktop)]
       if let Some(directory) = download_directory {
         locked.store.settings.download_directory = directory;
