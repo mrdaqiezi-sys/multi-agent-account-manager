@@ -3830,12 +3830,29 @@ impl SessionManager {
     view_instance_id: u64,
     is_cold_start: bool,
   ) -> Result<ManagerSnapshot, String> {
-    let caps = match crate::platform::mobile::check_capabilities(app).await {
-      Ok(c) => c,
-      Err(err) => {
-        let mut locked = self.inner.lock().await;
-        locked.notice = Some(format!("检测移动端 WebView 独立容器能力失败: {err}"));
-        return Ok(Self::snapshot_from_locked(&locked));
+    // Capability is fixed for the process lifetime; only the cold-start
+    // path needs the live profile list. Caching avoids a plugin round-trip
+    // (UI-thread hop + profile enumeration) on every account open.
+    static MULTI_PROFILE_SUPPORTED: std::sync::atomic::AtomicI8 =
+      std::sync::atomic::AtomicI8::new(-1);
+    let cached_supported = MULTI_PROFILE_SUPPORTED.load(Ordering::SeqCst);
+    let caps = if !is_cold_start && cached_supported >= 0 {
+      crate::platform::mobile::MobileCapabilitiesResponse {
+        multi_profile_supported: cached_supported == 1,
+        profile_names: Vec::new(),
+      }
+    } else {
+      match crate::platform::mobile::check_capabilities(app).await {
+        Ok(c) => {
+          MULTI_PROFILE_SUPPORTED
+            .store(if c.multi_profile_supported { 1 } else { 0 }, Ordering::SeqCst);
+          c
+        }
+        Err(err) => {
+          let mut locked = self.inner.lock().await;
+          locked.notice = Some(format!("检测移动端 WebView 独立容器能力失败: {err}"));
+          return Ok(Self::snapshot_from_locked(&locked));
+        }
       }
     };
 

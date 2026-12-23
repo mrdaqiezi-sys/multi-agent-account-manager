@@ -1599,8 +1599,7 @@ class AccountWebActivity : AppCompatActivity() {
     private fun supportsMultiProfile(): Boolean =
         WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
 
-    private fun supportsPageParking(): Boolean =
-        supportsMultiProfile() && Build.VERSION.SDK_INT < 35
+    private fun supportsPageParking(): Boolean = supportsMultiProfile()
 
     private fun buildVaultUrls(spec: AndroidAccountSessionSpec): List<String> {
         val urls = ArrayList<String>(1 + spec.allowedHosts.size)
@@ -1626,7 +1625,6 @@ class AccountWebActivity : AppCompatActivity() {
         val hasMultiProfile = supportsMultiProfile()
         val canPark = supportsPageParking()
         releaseSessionViews(keepPage = canPark)
-        if (!spec.proxyUrl.isNullOrBlank()) RecentAccountPages.discardAll()
 
         currentSpec = spec
         activeSessionGeneration.incrementAndGet()
@@ -1640,10 +1638,10 @@ class AccountWebActivity : AppCompatActivity() {
         headerTitleView.text = AccountSessionLanguage.text("正在核验会话…", "Verifying session…")
         loadingView.visibility = View.VISIBLE
 
-        val cached = if (canPark) RecentAccountPages.take(this, spec) else null
+        var cached = if (canPark) RecentAccountPages.take(this, spec) else null
         var wv: WebView? = cached
         try {
-            val created = wv ?: if (canPark) {
+            var created = wv ?: if (canPark) {
                 WebView(MutableContextWrapper(applicationContext))
             } else {
                 WebView(this)
@@ -1656,7 +1654,21 @@ class AccountWebActivity : AppCompatActivity() {
             }
             if (hasMultiProfile) {
                 if (cached == null) WebViewCompat.setProfile(created, spec.uuid)
-                val actualProfile = WebViewCompat.getProfile(created).name
+                var actualProfile = WebViewCompat.getProfile(created).name
+                if (actualProfile != spec.uuid && cached != null) {
+                    // A parked page that no longer verifies must not block the
+                    // account: drop it and fall back to a fresh WebView.
+                    runCatching { created.destroy() }
+                    cached = null
+                    created = if (canPark) {
+                        WebView(MutableContextWrapper(applicationContext))
+                    } else {
+                        WebView(this)
+                    }
+                    wv = created
+                    WebViewCompat.setProfile(created, spec.uuid)
+                    actualProfile = WebViewCompat.getProfile(created).name
+                }
                 if (actualProfile != spec.uuid) {
                     runCatching { created.destroy() }
                     AccountSessionCoordinator.emitSessionFailed(
@@ -2321,7 +2333,7 @@ class AccountWebActivity : AppCompatActivity() {
         val spec = currentSpec
         val view = mainWebView
         snapshotLegacyVaultIfNeeded(spec, view?.url)
-        val retain = keepPage && supportsPageParking() && spec?.proxyUrl.isNullOrBlank() && mainInputEnabled &&
+        val retain = keepPage && supportsPageParking() && mainInputEnabled &&
             popupWebView == null && committedAuthority != null &&
             view?.url?.let(Uri::parse)?.encodedAuthority == committedAuthority
         activeSessionGeneration.incrementAndGet()
