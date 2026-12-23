@@ -1,0 +1,1 @@
+{"description":"Grant biometric unlock strictly to the local manager webview on mobile","identifier":"mobile-biometric","local":true,"permissions":["biometric:default"],"platforms":["android","iOS"],"webviews":["manager"],"windows":["main","manager"]}
