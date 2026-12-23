@@ -1601,6 +1601,7 @@ async fn save_proxy_pool(
   subscription_nodes: Option<Vec<SubscriptionNode>>,
   bypass_tun: Option<bool>,
   dynamic_rotating: Option<bool>,
+  allow_skip_cert_verify: Option<bool>,
   enable_ipv6: Option<bool>,
 ) -> Result<ManagerSnapshot, String> {
   if webview.label() != "manager" {
@@ -1619,6 +1620,7 @@ async fn save_proxy_pool(
       subscription_nodes,
       bypass_tun.unwrap_or(true),
       dynamic_rotating.unwrap_or(false),
+      allow_skip_cert_verify.unwrap_or(false),
       enable_ipv6,
     )
     .await
@@ -1662,6 +1664,7 @@ async fn test_proxy_pool(
   raw_proxies: Vec<String>,
   subscription_nodes: Option<Vec<SubscriptionNode>>,
   bypass_tun: Option<bool>,
+  allow_skip_cert_verify: Option<bool>,
   enable_ipv6: Option<bool>,
 ) -> Result<Vec<session_manager::ProxyPoolNodeTestResult>, String> {
   if webview.label() != "manager" {
@@ -1674,6 +1677,7 @@ async fn test_proxy_pool(
       &raw_proxies,
       subscription_nodes,
       bypass_tun.unwrap_or(true),
+      allow_skip_cert_verify.unwrap_or(false),
       enable_ipv6,
     )
     .await
