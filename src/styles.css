@@ -17874,3 +17874,60 @@ html,body,#app{background:var(--app-bg-solid)}
   }
   .group-send-btn{min-height:34px;height:34px;padding:0 14px;font-size:13px}
 }
+
+/* Click-to-view uploaded documents: rendered preview */
+.group-media-doc-card.is-clickable,
+.composer-attach-file-card.is-clickable {
+  cursor: pointer;
+}
+.group-media-doc-card.is-clickable:hover,
+.composer-attach-file-card.is-clickable:hover {
+  border-color: var(--accent, #2563eb);
+}
+.media-preview-doc {
+  width: 100%;
+  align-self: flex-start;
+  text-align: left;
+  color: var(--text-main);
+  font-size: 14px;
+  line-height: 1.65;
+  word-break: break-word;
+}
+.media-preview-doc h1 { font-size: 22px; margin: 0.6em 0 0.4em; }
+.media-preview-doc h2 { font-size: 19px; margin: 0.6em 0 0.4em; }
+.media-preview-doc h3 { font-size: 16px; margin: 0.6em 0 0.35em; }
+.media-preview-doc h4, .media-preview-doc h5, .media-preview-doc h6 { font-size: 14px; margin: 0.5em 0 0.3em; }
+.media-preview-doc p { margin: 0.35em 0; }
+.media-preview-doc ul { margin: 0.35em 0; padding-left: 1.4em; }
+.media-preview-doc blockquote {
+  margin: 0.5em 0; padding: 4px 12px;
+  border-left: 3px solid var(--border-strong, #cbd5e1); color: var(--text-muted);
+}
+.media-preview-doc code {
+  font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12.5px;
+  background: var(--bg-soft); padding: 1px 5px; border-radius: 4px;
+}
+.media-preview-doc pre {
+  overflow: auto; background: var(--bg-soft); padding: 10px; border-radius: 8px;
+}
+.media-preview-doc .doc-preview-img { max-width: 100%; height: auto; border-radius: 6px; margin: 6px 0; }
+.doc-preview-table-wrap { overflow: auto; max-width: 100%; margin: 8px 0; border: 1px solid var(--border); border-radius: 8px; }
+.doc-preview-table-wrap table { border-collapse: collapse; width: max-content; min-width: 100%; font-size: 13px; }
+.doc-preview-table-wrap th, .doc-preview-table-wrap td {
+  border-bottom: 1px solid var(--border); border-right: 1px solid var(--border);
+  padding: 6px 10px; text-align: left; white-space: pre-wrap; max-width: 320px;
+}
+.doc-preview-table-wrap th { background: var(--bg-soft); font-weight: 600; }
+.doc-preview-slide {
+  border: 1px solid var(--border); border-radius: 10px;
+  padding: 16px 18px; margin: 0 0 12px; background: var(--bg);
+  min-height: 140px;
+}
+.doc-preview-slide-num { font-size: 11px; color: var(--text-muted); margin-bottom: 6px; }
+
+/* 手机端调度台/服务器入口：底部五项不挤压截断，服务器面板小屏全宽 */
+.mobile-nav-label{white-space:nowrap}
+@media (max-width:640px){
+  .server-card{width:calc(100vw - 8px);max-width:calc(100vw - 8px);max-height:96dvh;padding:14px}
+  .server-sections{grid-template-columns:1fr}
+}

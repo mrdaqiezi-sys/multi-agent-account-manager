@@ -91,6 +91,7 @@ if (typeof window !== "undefined") {
   });
 }
 import "./styles.css";
+import { csvToHtml, extractDocText, isExtractableDoc, markdownToHtml, renderDocHtml } from "./doc_preview";
 import { bindDispatchBackendPanel, loadDispatchBoard, renderDispatchBackendPanel } from "./dispatch_panel";
 import {
   deleteMryAccount, hasServerTokenEncrypted, loadMryAccount, loadMrySession, loadMrySyncState,
@@ -865,6 +866,7 @@ type ModalMode =
       sizeBytes?: number | null;
       loading?: boolean;
       loadedText?: string | null;
+      loadedHtml?: string | null;
       loadedBlobUrl?: string | null;
       pdfPages?: string[] | null;
       pdfPageCount?: number | null;
@@ -1317,6 +1319,7 @@ function isMediaPreviewableDoc(item: {
   ) {
     return true;
   }
+  if (isExtractableDoc(item.name || item.url, item.mimeType)) return true;
   const probe = `${item.name || ""} ${item.url.split(/[?#]/)[0] || ""}`.toLowerCase();
   return /\.(txt|md|markdown|pdf|csv|tsv|json|xml|ya?ml|log|html?|py|rs|tsx?|jsx?|css|sql|sh|toml|ini|conf)$/.test(
     probe
@@ -1565,6 +1568,8 @@ function autoResizeComposerTextarea(el: HTMLTextAreaElement | null): void {
   el.style.height = `${next}px`;
 }
 
+const draftDocPreviewRegistry = new Map<string, DirectDraftAttachment>();
+
 function renderComposerAttachTray(files: DirectDraftAttachment[], removeAttr: string): string {
   if (!files || files.length === 0) return "";
   const cards = files
@@ -1598,8 +1603,11 @@ function renderComposerAttachTray(files: DirectDraftAttachment[], removeAttr: st
         f.localPath && !f.dataBase64
           ? `${sizeText ? `${sizeText} · ` : ""}${t("路径")}`
           : sizeText;
+      const previewKey = `${removeAttr}:${idx}:${f.name}:${f.size}`;
+      if (draftDocPreviewRegistry.size > 100) draftDocPreviewRegistry.clear();
+      draftDocPreviewRegistry.set(previewKey, f);
       return `
-        <div class="composer-attach-file-card" title="${escapeHtml(f.localPath || f.name)}">
+        <div class="composer-attach-file-card is-clickable" role="button" tabindex="0" data-draft-doc-preview="${escapeHtml(previewKey)}" title="${tHtml("点击查看文档")}：${escapeHtml(f.name)}">
           <span class="composer-attach-file-ext">${escapeHtml(extBadge)}</span>
           <div class="composer-attach-file-meta">
             <span class="composer-attach-file-name">${escapeHtml(f.name)}</span>
@@ -1721,12 +1729,13 @@ function renderMessageMediaHtml(
 
       const extBadge = mediaFileExtBadge(m);
       const canPreview = isMediaPreviewableDoc(m);
+      void canPreview;
       const snippet = m.textPreview
         ? m.textPreview.trim().slice(0, 140)
         : "";
       const previewUrl = m.localPath && m.url.startsWith("data:") ? "" : safeUrl;
       return `
-        <div class="group-media-doc-card">
+        <div class="group-media-doc-card is-clickable" role="button" tabindex="0" title="${tHtml("点击查看文档")}" data-media-preview-btn="1" data-media-kind="${escapeHtml(m.kind === "document" ? "document" : "file")}" data-media-url="${previewUrl}" data-media-cache="${safeCache}" data-media-mime="${safeMime}" data-media-name="${safeName}" data-media-preview-text="${safePreview}" data-media-size="${m.sizeBytes ?? ""}">
           <div class="group-media-doc-head">
             <span class="group-media-ext-badge">${escapeHtml(extBadge)}</span>
             <div class="group-media-doc-meta">
@@ -1736,11 +1745,7 @@ function renderMessageMediaHtml(
           </div>
           ${snippet ? `<div class="group-media-doc-snippet">${escapeHtml(snippet)}</div>` : ""}
           <div class="group-media-doc-ops">
-            ${
-              canPreview
-                ? `<button class="mini-btn primary-text" type="button" data-media-preview-btn="1" data-media-kind="${escapeHtml(m.kind === "document" ? "document" : "file")}" data-media-url="${previewUrl}" data-media-cache="${safeCache}" data-media-mime="${safeMime}" data-media-name="${safeName}" data-media-preview-text="${safePreview}" data-media-size="${m.sizeBytes ?? ""}">${tHtml("预览")}</button>`
-                : ""
-            }
+            <button class="mini-btn primary-text" type="button">${tHtml("预览")}</button>
             ${
               m.localPath
                 ? `<button class="mini-btn" type="button" data-media-save-cache="${safeCache}" data-media-save-name="${safeName}">${tHtml("保存")}</button>`
@@ -2912,6 +2917,220 @@ function clearHoverPrewarmTimer(): void {
 
 let modal: ModalMode = { kind: "none" };
 let modalReturnStack: ModalMode[] = [];
+
+type MediaPreviewInput = {
+  mediaKind: "image" | "video" | "audio" | "document" | "file";
+  url: string;
+  localPath?: string | null;
+  mimeType?: string | null;
+  name: string;
+  textPreview?: string | null;
+  sizeBytes?: number | null;
+  draft?: DirectDraftAttachment | null;
+};
+
+async function fillRenderedDocPreview(
+  target: { loadedHtml?: string | null; loadedText?: string | null },
+  name: string,
+  mimeType: string | null | undefined,
+  bytes: Uint8Array
+): Promise<void> {
+  const html = await renderDocHtml(name, mimeType, bytes).catch(() => "");
+  if (html) target.loadedHtml = html;
+  const text = await extractDocText(name, mimeType, bytes).catch(() => "");
+  if (text) {
+    target.loadedText = text;
+  } else if (!html && isMediaPreviewableDoc({ name, url: name, mimeType })) {
+    target.loadedText = new TextDecoder("utf-8", { fatal: false })
+      .decode(bytes.subarray(0, 512 * 1024));
+    const lower = name.toLowerCase();
+    if (lower.endsWith(".md") || lower.endsWith(".markdown")) {
+      target.loadedHtml = markdownToHtml(target.loadedText);
+    } else if (lower.endsWith(".csv") || lower.endsWith(".tsv")) {
+      target.loadedHtml = csvToHtml(target.loadedText);
+    }
+  }
+}
+
+// Click-to-view an uploaded document: rendered content in-app
+// (PDF pages, docx/xlsx/pptx/odt/epub formatted, md/csv tables, text).
+async function openMediaPreview(input: MediaPreviewInput): Promise<void> {
+  if (modal.kind !== "none") return;
+  const { mediaKind, url, localPath, mimeType, name, textPreview, draft } = input;
+  const isPdf =
+    (mimeType || "").toLowerCase().includes("pdf") || name.toLowerCase().endsWith(".pdf");
+  const cachedPdf = localPath
+    ? pdfPreviewPagesCache.get(localPath)
+    : url
+      ? pdfPreviewPagesCache.get(url)
+      : undefined;
+  const previewModal = {
+    kind: "media-preview" as const,
+    mediaKind,
+    url,
+    localPath: localPath ?? null,
+    mimeType: mimeType ?? null,
+    name,
+    textPreview: textPreview ?? null,
+    sizeBytes: input.sizeBytes ?? null,
+    loading: true,
+    loadedText: null as string | null,
+    loadedHtml: null as string | null,
+    loadedBlobUrl: localPath ? mediaObjectUrlCache.get(localPath) ?? null : null,
+    pdfPages: cachedPdf?.pages ?? null,
+    pdfPageCount: cachedPdf?.pageCount ?? null,
+    error: null as string | null,
+  };
+  await setModal(previewModal);
+  const stillOpen = () => (modal as unknown) === previewModal;
+  try {
+    if (draft) {
+      if (draft.previewDataUrl) {
+        previewModal.loadedBlobUrl = draft.previewDataUrl;
+      } else if (draft.textContent != null) {
+        previewModal.loadedText = draft.textContent;
+        const lower = name.toLowerCase();
+        if (lower.endsWith(".md") || lower.endsWith(".markdown")) {
+          previewModal.loadedHtml = markdownToHtml(draft.textContent);
+        } else if (lower.endsWith(".csv") || lower.endsWith(".tsv")) {
+          previewModal.loadedHtml = csvToHtml(draft.textContent);
+        }
+      } else if (draft.dataBase64) {
+        const bytes = base64ToUint8Array(draft.dataBase64);
+        if (isPdf) {
+          const rendered = await renderPdfPagesFromBase64(
+            `draft:${name}:${draft.size}`,
+            draft.dataBase64
+          );
+          previewModal.pdfPages = rendered.pages;
+          previewModal.pdfPageCount = rendered.pageCount;
+          previewModal.loadedText =
+            draft.extractedText || (await extractPdfTextFromBase64(draft.dataBase64)) || null;
+        } else if (mediaKind === "video" || mediaKind === "audio" || mediaKind === "image") {
+          previewModal.loadedBlobUrl = URL.createObjectURL(
+            new Blob([bytes as BlobPart], { type: mimeType || "application/octet-stream" })
+          );
+        } else {
+          await fillRenderedDocPreview(previewModal, name, mimeType, bytes);
+          if (!previewModal.loadedHtml && !previewModal.loadedText && draft.extractedText) {
+            previewModal.loadedText = draft.extractedText;
+          }
+        }
+      } else if (draft.localPath) {
+        previewModal.loadedText = `${t("本地大文件按路径引用")}：${draft.localPath}\n${t("发送后可在消息中点开预览，或保存到下载目录打开。")}`;
+      }
+    } else if (localPath) {
+      const payload = await fetchCachedMediaPayload(localPath);
+      const payloadIsPdf = isPdf || (payload.mimeType || "").toLowerCase().includes("pdf");
+      if (payloadIsPdf) {
+        const rendered = await renderPdfPagesFromBase64(localPath, payload.dataBase64);
+        previewModal.pdfPages = rendered.pages;
+        previewModal.pdfPageCount = rendered.pageCount;
+        previewModal.loadedText = payload.textContent ?? previewModal.textPreview ?? null;
+      } else if (
+        payload.dataBase64 &&
+        (isExtractableDoc(name, mimeType || payload.mimeType) ||
+          /\.(md|markdown|csv|tsv)$/i.test(name))
+      ) {
+        await fillRenderedDocPreview(
+          previewModal,
+          name,
+          mimeType || payload.mimeType,
+          base64ToUint8Array(payload.dataBase64)
+        );
+        if (!previewModal.loadedText) {
+          previewModal.loadedText = payload.textContent ?? previewModal.textPreview ?? null;
+        }
+      } else {
+        previewModal.loadedBlobUrl = await getOrCreateMediaBlobUrl(localPath);
+        previewModal.loadedText = payload.textContent ?? previewModal.textPreview ?? null;
+        if (previewModal.loadedText && /\.(md|markdown)$/i.test(name)) {
+          previewModal.loadedHtml = markdownToHtml(previewModal.loadedText);
+        } else if (previewModal.loadedText && /\.(csv|tsv)$/i.test(name)) {
+          previewModal.loadedHtml = csvToHtml(previewModal.loadedText);
+        }
+      }
+      if (!previewModal.mimeType) previewModal.mimeType = payload.mimeType;
+    } else if (url) {
+      if (isPdf) {
+        const rendered = await renderPdfPagesFromUrl(url);
+        previewModal.pdfPages = rendered.pages;
+        previewModal.pdfPageCount = rendered.pageCount;
+      } else if (url.startsWith("data:") && url.includes(";base64,")) {
+        const bytes = base64ToUint8Array(url.slice(url.indexOf(",") + 1));
+        await fillRenderedDocPreview(previewModal, name, mimeType, bytes);
+      } else if (
+        isSafeExternalHttpUrl(url) &&
+        (isExtractableDoc(name, mimeType) || /\.(md|markdown|csv|tsv|txt)$/i.test(name))
+      ) {
+        const resp = await fetch(url);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const buf = await resp.arrayBuffer();
+        await fillRenderedDocPreview(previewModal, name, mimeType, new Uint8Array(buf));
+      }
+    }
+  } catch (err) {
+    if (stillOpen() && !previewModal.loadedHtml && !previewModal.loadedText && !previewModal.pdfPages) {
+      previewModal.error = String(err);
+    }
+  } finally {
+    if (stillOpen()) {
+      previewModal.loading = false;
+      render();
+    }
+  }
+}
+
+function mediaPreviewInputFromDataset(ds: DOMStringMap): MediaPreviewInput {
+  const sizeRaw = ds.mediaSize ? Number(ds.mediaSize) : null;
+  return {
+    mediaKind: (ds.mediaKind || "file") as MediaPreviewInput["mediaKind"],
+    url: ds.mediaUrl || "",
+    localPath: ds.mediaCache || null,
+    mimeType: ds.mediaMime || null,
+    name: ds.mediaName || t("附件"),
+    textPreview: ds.mediaPreviewText || null,
+    sizeBytes: Number.isFinite(sizeRaw) ? sizeRaw : null,
+  };
+}
+
+// Draft (not-yet-sent) uploaded documents: click the tray card to view.
+if (typeof document !== "undefined") {
+  document.addEventListener("click", (ev) => {
+    const target = ev.target as HTMLElement | null;
+    const card = target?.closest?.<HTMLElement>("[data-draft-doc-preview]");
+    if (!card) return;
+    if (target?.closest?.("[data-remove-attach-idx],[data-remove-group-attach-idx]")) return;
+    const draft = draftDocPreviewRegistry.get(card.dataset.draftDocPreview || "");
+    if (!draft) return;
+    const mime = (draft.mimeType || "").toLowerCase();
+    void openMediaPreview({
+      mediaKind: mime.startsWith("video/")
+        ? "video"
+        : mime.startsWith("audio/")
+          ? "audio"
+          : mime.startsWith("image/")
+            ? "image"
+            : "document",
+      url: "",
+      mimeType: draft.mimeType,
+      name: draft.name,
+      sizeBytes: draft.size,
+      draft,
+    });
+  });
+}
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter" && ev.key !== " ") return;
+    const target = ev.target as HTMLElement | null;
+    const card = target?.closest?.<HTMLElement>(
+      "[data-draft-doc-preview], .group-media-doc-card[data-media-preview-btn]"
+    );
+    if (!card || target !== card) return;
+    ev.preventDefault();
+    card.click();
+  });
+
 let optimisticSwitching: AccountKey | null = null;
 let busy = false;
 let viewMode: "provider" | "groups" = "provider";
@@ -6283,7 +6502,7 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
           <button class="lg-topbar-chip ${desktopTab === "pools" ? "active" : ""}" data-desktop-tab="pools" type="button">${tHtml("代理池")}</button>
           <button class="lg-topbar-chip ${desktopTab === "notes" ? "active" : ""}" data-desktop-tab="notes" type="button">${tHtml("笔记本")}</button>
           <button id="open-dispatch-btn" class="lg-topbar-chip ${modal.kind === "dispatch" ? "active" : ""}" type="button" title="${tHtml("AI 调度台：席位 / 任务 / 进度")}">${tHtml("调度台")}</button>
-          ${loadMrySession() ? `<button id="open-server-control-btn" class="lg-topbar-chip ${modal.kind === "server-control" ? "active" : ""}" type="button" title="${tHtml("服务器控制面板（需登录 Mr.Y Labs 账号）")}">${tHtml("服务器")}</button>` : ""}
+          <button id="open-server-control-btn" class="lg-topbar-chip ${modal.kind === "server-control" ? "active" : ""}" type="button" title="${tHtml("服务器控制面板（需登录 Mr.Y Labs 账号）")}">${tHtml("服务器")}</button>
           ${extTabsHtml}
           ${renderSponsorsTopbarChip()}
           ${renderWelfareTopbarChip()}
@@ -14673,6 +14892,10 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       bodyHtml = `<img class="media-preview-img" src="${escapeHtml(readyUrl)}" alt="${escapeHtml(mp.name)}" />`;
     } else if (mp.mediaKind === "video") {
       bodyHtml = `<video class="media-preview-video" src="${escapeHtml(readyUrl)}" controls autoplay></video>`;
+    } else if (mp.mediaKind === "audio" && readyUrl) {
+      bodyHtml = `<audio class="group-media-audio" src="${escapeHtml(readyUrl)}" controls autoplay></audio>`;
+    } else if (mp.loadedHtml) {
+      bodyHtml = `<div class="media-preview-doc">${mp.loadedHtml}</div>`;
     } else if (previewText) {
       bodyHtml = `<pre class="media-preview-text">${escapeHtml(previewText)}</pre>`;
     } else {
@@ -15563,6 +15786,22 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
               <span class="me-cell-sub">${tHtml("剩余额度、Cookie 有效期总览与一键切换")}</span>
             </span>
             ${collectDashboardAlertItems(state).length > 0 ? `<span class="me-update-badge">${tHtml("{0} 提醒", collectDashboardAlertItems(state).length)}</span>` : ""}
+            <span class="me-cell-arrow">›</span>
+          </button>
+          <button class="me-cell" data-open-dispatch type="button">
+            <span class="me-cell-icon">${ICON_DASHBOARD}</span>
+            <span class="me-cell-main">
+              <span class="me-cell-label">${tHtml("AI 调度台")}</span>
+              <span class="me-cell-sub">${tHtml("席位 / 任务 / 进度 / 审批 / 日报，与电脑端同步")}</span>
+            </span>
+            <span class="me-cell-arrow">›</span>
+          </button>
+          <button class="me-cell" data-open-server-control type="button">
+            <span class="me-cell-icon">${ICON_COMPUTER_CONTROL}</span>
+            <span class="me-cell-main">
+              <span class="me-cell-label">${tHtml("服务器控制面板")}</span>
+              <span class="me-cell-sub">${tHtml(loadMrySession() ? "状态 / 日志 / 文件 / 启停，与电脑端同步" : "需先登录 Mr.Y Labs 本机账号")}</span>
+            </span>
             <span class="me-cell-arrow">›</span>
           </button>
           <button id="open-custom-provider-btn" class="me-cell" type="button">
@@ -19156,6 +19395,14 @@ function render(): void {
               <span class="mobile-nav-icon">${ICON_CONTACTS}</span>
               <span class="mobile-nav-label">${tHtml("联系人")}</span>
             </button>
+            <button class="mobile-nav-item ${modal.kind === "dispatch" ? "active" : ""}" data-open-dispatch type="button">
+              <span class="mobile-nav-icon">${ICON_DASHBOARD}</span>
+              <span class="mobile-nav-label">${tHtml("调度台")}</span>
+            </button>
+            <button class="mobile-nav-item ${modal.kind === "server-control" ? "active" : ""}" data-open-server-control type="button">
+              <span class="mobile-nav-icon">${ICON_COMPUTER_CONTROL}</span>
+              <span class="mobile-nav-label">${tHtml("服务器")}</span>
+            </button>
             <button class="mobile-nav-item ${mobileTab === "me" ? "active" : ""}" data-mobile-tab="me" type="button">
               <span class="mobile-nav-icon">${ICON_ME}${hasAppUpdate ? `<span class="update-dot" aria-hidden="true"></span>` : ""}</span>
               <span class="mobile-nav-label">${tHtml("我")}</span>
@@ -19548,89 +19795,10 @@ function bindGroupMessageRegionEvents(
   });
 
   scopeRoot.querySelectorAll<HTMLElement>("[data-media-preview-btn]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      if (modal.kind !== "none") return;
-      const mediaKind = (btn.dataset.mediaKind || "file") as
-        | "image"
-        | "video"
-        | "audio"
-        | "document"
-        | "file";
-      const url = btn.dataset.mediaUrl || "";
-      const localPath = btn.dataset.mediaCache || null;
-      const mimeType = btn.dataset.mediaMime || null;
-      const name = btn.dataset.mediaName || t("附件");
-      const textPreview = btn.dataset.mediaPreviewText || null;
-      const sizeRaw = btn.dataset.mediaSize ? Number(btn.dataset.mediaSize) : null;
-      const isPdf =
-        (mimeType || "").toLowerCase().includes("pdf") ||
-        name.toLowerCase().endsWith(".pdf");
-      const cachedPdf = localPath ? pdfPreviewPagesCache.get(localPath) : url ? pdfPreviewPagesCache.get(url) : undefined;
-      const previewModal = {
-        kind: "media-preview" as const,
-        mediaKind,
-        url,
-        localPath,
-        mimeType,
-        name,
-        textPreview,
-        sizeBytes: Number.isFinite(sizeRaw) ? sizeRaw : null,
-        loading: isPdf ? !cachedPdf && Boolean(localPath || url) : Boolean(localPath),
-        loadedText: null as string | null,
-        loadedBlobUrl: localPath ? mediaObjectUrlCache.get(localPath) ?? null : null,
-        pdfPages: cachedPdf?.pages ?? null,
-        pdfPageCount: cachedPdf?.pageCount ?? null,
-        error: null as string | null,
-      };
-      await setModal(previewModal);
-      if (localPath) {
-        try {
-          const payload = await fetchCachedMediaPayload(localPath);
-          const payloadIsPdf = isPdf || (payload.mimeType || "").toLowerCase().includes("pdf");
-          if (payloadIsPdf) {
-            const rendered = await renderPdfPagesFromBase64(localPath, payload.dataBase64);
-            if ((modal as unknown) === previewModal) {
-              previewModal.loading = false;
-              previewModal.loadedText = payload.textContent ?? previewModal.textPreview ?? null;
-              previewModal.pdfPages = rendered.pages;
-              previewModal.pdfPageCount = rendered.pageCount;
-              if (!previewModal.mimeType) previewModal.mimeType = payload.mimeType;
-              render();
-            }
-          } else {
-            const blobUrl = await getOrCreateMediaBlobUrl(localPath);
-            if ((modal as unknown) === previewModal) {
-              previewModal.loading = false;
-              previewModal.loadedText = payload.textContent ?? previewModal.textPreview ?? null;
-              previewModal.loadedBlobUrl = blobUrl;
-              if (!previewModal.mimeType) previewModal.mimeType = payload.mimeType;
-              render();
-            }
-          }
-        } catch (err) {
-          if ((modal as unknown) === previewModal) {
-            previewModal.loading = false;
-            previewModal.error = String(err);
-            render();
-          }
-        }
-      } else if (isPdf && url) {
-        try {
-          const rendered = await renderPdfPagesFromUrl(url);
-          if ((modal as unknown) === previewModal) {
-            previewModal.loading = false;
-            previewModal.pdfPages = rendered.pages;
-            previewModal.pdfPageCount = rendered.pageCount;
-            render();
-          }
-        } catch (err) {
-          if ((modal as unknown) === previewModal) {
-            previewModal.loading = false;
-            previewModal.error = String(err);
-            render();
-          }
-        }
-      }
+    btn.addEventListener("click", (ev) => {
+      const target = ev.target as HTMLElement | null;
+      if (target?.closest?.("[data-media-save-cache],[data-media-save-url],a")) return;
+      void openMediaPreview(mediaPreviewInputFromDataset(btn.dataset));
     });
   });
 
@@ -21979,89 +22147,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   document.querySelectorAll<HTMLElement>("[data-media-preview-btn]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      if (modal.kind !== "none") return;
-      const mediaKind = (btn.dataset.mediaKind || "file") as
-        | "image"
-        | "video"
-        | "audio"
-        | "document"
-        | "file";
-      const url = btn.dataset.mediaUrl || "";
-      const localPath = btn.dataset.mediaCache || null;
-      const mimeType = btn.dataset.mediaMime || null;
-      const name = btn.dataset.mediaName || t("附件");
-      const textPreview = btn.dataset.mediaPreviewText || null;
-      const sizeRaw = btn.dataset.mediaSize ? Number(btn.dataset.mediaSize) : null;
-      const isPdf =
-        (mimeType || "").toLowerCase().includes("pdf") ||
-        name.toLowerCase().endsWith(".pdf");
-      const cachedPdf = localPath ? pdfPreviewPagesCache.get(localPath) : url ? pdfPreviewPagesCache.get(url) : undefined;
-      const previewModal = {
-        kind: "media-preview" as const,
-        mediaKind,
-        url,
-        localPath,
-        mimeType,
-        name,
-        textPreview,
-        sizeBytes: Number.isFinite(sizeRaw) ? sizeRaw : null,
-        loading: isPdf ? !cachedPdf && Boolean(localPath || url) : Boolean(localPath),
-        loadedText: null as string | null,
-        loadedBlobUrl: localPath ? mediaObjectUrlCache.get(localPath) ?? null : null,
-        pdfPages: cachedPdf?.pages ?? null,
-        pdfPageCount: cachedPdf?.pageCount ?? null,
-        error: null as string | null,
-      };
-      await setModal(previewModal);
-      if (localPath) {
-        try {
-          const payload = await fetchCachedMediaPayload(localPath);
-          const payloadIsPdf = isPdf || (payload.mimeType || "").toLowerCase().includes("pdf");
-          if (payloadIsPdf) {
-            const rendered = await renderPdfPagesFromBase64(localPath, payload.dataBase64);
-            if ((modal as unknown) === previewModal) {
-              previewModal.loading = false;
-              previewModal.loadedText = payload.textContent ?? previewModal.textPreview ?? null;
-              previewModal.pdfPages = rendered.pages;
-              previewModal.pdfPageCount = rendered.pageCount;
-              if (!previewModal.mimeType) previewModal.mimeType = payload.mimeType;
-              render();
-            }
-          } else {
-            const blobUrl = await getOrCreateMediaBlobUrl(localPath);
-            if ((modal as unknown) === previewModal) {
-              previewModal.loading = false;
-              previewModal.loadedText = payload.textContent ?? previewModal.textPreview ?? null;
-              previewModal.loadedBlobUrl = blobUrl;
-              if (!previewModal.mimeType) previewModal.mimeType = payload.mimeType;
-              render();
-            }
-          }
-        } catch (err) {
-          if ((modal as unknown) === previewModal) {
-            previewModal.loading = false;
-            previewModal.error = String(err);
-            render();
-          }
-        }
-      } else if (isPdf && url) {
-        try {
-          const rendered = await renderPdfPagesFromUrl(url);
-          if ((modal as unknown) === previewModal) {
-            previewModal.loading = false;
-            previewModal.pdfPages = rendered.pages;
-            previewModal.pdfPageCount = rendered.pageCount;
-            render();
-          }
-        } catch (err) {
-          if ((modal as unknown) === previewModal) {
-            previewModal.loading = false;
-            previewModal.error = String(err);
-            render();
-          }
-        }
-      }
+    btn.addEventListener("click", (ev) => {
+      const target = ev.target as HTMLElement | null;
+      if (target?.closest?.("[data-media-save-cache],[data-media-save-url],a")) return;
+      void openMediaPreview(mediaPreviewInputFromDataset(btn.dataset));
     });
   });
 
@@ -23780,17 +23869,32 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     });
   }
 
-  document.querySelector("#open-dispatch-btn")?.addEventListener("click", () => {
+  document.querySelectorAll("#open-dispatch-btn, [data-open-dispatch]").forEach((el) => el.addEventListener("click", () => {
     if (modal.kind === "none") { void setModal({ kind: "dispatch" }); void loadDispatchBoard(() => render()); }
-  });
+  }));
 
   if (modal.kind === "dispatch") {
     bindDispatchBackendPanel(() => render());
   }
 
 
-  document.querySelector("#open-server-control-btn")?.addEventListener("click", () => {
-    if (modal.kind !== "none" || !loadMrySession()) return;
+  document.querySelectorAll("#open-server-control-btn, [data-open-server-control]").forEach((el) => el.addEventListener("click", () => {
+    if (modal.kind !== "none") return;
+    if (!loadMrySession()) {
+      // 三端一致：服务器面板需本机账号，未登录先引导登录/注册，不静默无反应。
+      void setModal({
+        kind: "mry-account",
+        authTab: loadMryAccount() ? "login" : "register",
+        username: loadMryAccount()?.username || "",
+        password: "",
+        confirmPassword: "",
+        backupPass: "",
+        importJson: "",
+        busy: false,
+        syncBusy: false,
+      });
+      return;
+    }
     let name = "baxter"; // 预置服务器名
     let url = "";
     try {
@@ -23808,7 +23912,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       confirmText: "",
       confirmChecked: false,
     }));
-  });
+  }));
 
   if (modal.kind === "server-control") {
     const cur = modal;
