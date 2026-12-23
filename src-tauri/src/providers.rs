@@ -401,6 +401,14 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
         "googleusercontent.com".to_string(),
         "lh3.googleusercontent.com".to_string(),
         "content-push.googleapis.com".to_string(),
+        "googleapis.com".to_string(),
+        "gstatic.com".to_string(),
+        "www.gstatic.com".to_string(),
+        "fonts.googleapis.com".to_string(),
+        "fonts.gstatic.com".to_string(),
+        "play.google.com".to_string(),
+        "ogs.google.com".to_string(),
+        "ogs.googleusercontent.com".to_string(),
       ],
     },
   ]
@@ -548,7 +556,11 @@ pub fn classify_top_level_url(spec: &ProviderSpec, url: &Url, allow_blank: bool)
   let Some(host) = url.host_str() else {
     return NavigationDecision::Deny;
   };
-  if host_matches(host, "accounts.google.com") {
+  if host_matches(host, "accounts.google.com") && !spec.info.id.is_gemini() {
+    // Other providers' "Sign in with Google" goes to the system browser
+    // (Google blocks embedded-WebView OAuth). Gemini is the exception:
+    // accounts.google.com IS its login page, so diverting it broke
+    // in-app web-isolated login entirely (login never completed).
     return NavigationDecision::ExternalGoogleOAuth;
   }
   // Custom sites: exact host only (no arbitrary subdomains) and the

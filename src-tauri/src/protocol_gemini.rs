@@ -1405,6 +1405,32 @@ pub mod desktop_browser_login {
     }
   }
 
+  fn copy_file_shared_with_retry(src: &Path, dst: &Path) -> std::io::Result<u64> {
+    let mut last_err: Option<std::io::Error> = None;
+    for attempt in 0..6 {
+      if attempt > 0 {
+        std::thread::sleep(Duration::from_millis(250));
+      }
+      let mut opts = std::fs::OpenOptions::new();
+      opts.read(true);
+      #[cfg(windows)]
+      {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE: read the
+        // live browser database without requiring the browser to close.
+        opts.share_mode(0x1 | 0x2 | 0x4);
+      }
+      match opts.open(src).and_then(|mut f| {
+        let mut out = std::fs::File::create(dst)?;
+        std::io::copy(&mut f, &mut out)
+      }) {
+        Ok(n) => return Ok(n),
+        Err(e) => last_err = Some(e),
+      }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::Other, "copy failed")))
+  }
+
   fn copy_sqlite_with_sidecars(src: &Path) -> Result<(TempSqliteDir, PathBuf), String> {
     if !src.is_file() {
       return Err("SQLite 文件不存在".to_string());
@@ -1416,7 +1442,8 @@ pub mod desktop_browser_login {
       .and_then(|s| s.to_str())
       .unwrap_or("db.sqlite");
     let dst = dir.join(file_name);
-    std::fs::copy(src, &dst).map_err(|e| format!("复制浏览器数据库失败: {e}"))?;
+    copy_file_shared_with_retry(src, &dst)
+      .map_err(|e| format!("复制浏览器数据库失败: {e}（请确认浏览器已完成登录后重试，或使用手动粘贴 Cookie）"))?;
     for suffix in ["-wal", "-shm"] {
       let mut sidecar_os = src.as_os_str().to_os_string();
       sidecar_os.push(suffix);
@@ -1424,7 +1451,7 @@ pub mod desktop_browser_login {
       if sidecar_src.is_file() {
         let mut sidecar_dst_os = dst.as_os_str().to_os_string();
         sidecar_dst_os.push(suffix);
-        let _ = std::fs::copy(&sidecar_src, PathBuf::from(sidecar_dst_os));
+        let _ = copy_file_shared_with_retry(&sidecar_src, &PathBuf::from(sidecar_dst_os));
       }
     }
     Ok((TempSqliteDir { dir }, dst))

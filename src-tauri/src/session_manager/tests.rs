@@ -117,6 +117,21 @@
       classify_top_level_url(&muse, &space_asset, false),
       NavigationDecision::AllowHttps
     );
+    // Gemini login itself lives on accounts.google.com: it must stay in
+    // the web-isolated view, not be diverted to external OAuth.
+    let gemini = resolve_provider(&ProviderId::gemini()).unwrap();
+    let gemini_login =
+      Url::parse("https://accounts.google.com/AccountChooser?continue=https%3A%2F%2Fgemini.google.com%2Fapp")
+        .unwrap();
+    assert_eq!(
+      classify_top_level_url(&gemini, &gemini_login, false),
+      NavigationDecision::AllowHttps
+    );
+    let gemini_app = Url::parse("https://gemini.google.com/app").unwrap();
+    assert_eq!(
+      classify_top_level_url(&gemini, &gemini_app, false),
+      NavigationDecision::AllowHttps
+    );
     let space_worker = Url::parse("https://app.meta-agents-apps.workers.dev/").unwrap();
     assert_eq!(
       classify_top_level_url(&muse, &space_worker, false),
