@@ -17811,3 +17811,66 @@ body.wx-col-resizing iframe { pointer-events: none !important; }
   .dp-col-body{max-height:none;overflow:visible}
   .dp-smart .modal-input,.dp-filters .modal-input{flex:1 1 100%}
 }
+
+/* v0.9.23 背景色自动同步：主页 / Muse 群聊 / 各平台页共用同一背景令牌，
+   主题切换时全应用（含状态栏底色）一起变，不再一页一个色。 */
+:root{
+  --app-bg-solid:#eaefff;
+  --app-bg:linear-gradient(155deg,#eaefff 0%,#f5efff 48%,#ebf6ff 100%);
+}
+:root[data-theme="dark"]{
+  --app-bg-solid:#090d1a;
+  --app-bg:linear-gradient(155deg,#090d1a 0%,#0f162a 52%,#0a1222 100%);
+}
+html,body,#app{background:var(--app-bg-solid)}
+.wx-mobile,.mobile-shell,.desktop-shell,.group-chat-stage,
+.wx-mobile .group-messages,.mobile-shell .group-messages,
+.direct-fullscreen-overlay,.wx-mob-chat-page,.wx-mob-group-page{
+  background:var(--app-bg) !important;
+  transition:background .25s ease;
+}
+.wx-mobile .wx-mob-header,.wx-mobile .wx-mob-group-header,
+.wx-mobile .group-chat-header,.mobile-shell .group-chat-header{
+  background:transparent !important;
+}
+
+/* v0.9.23 安卓聊天输入区紧凑化：模式/成员单行横滑、横幅单行省略、
+   输入框与按钮缩小，把屏幕还给消息区（原占约四成）。 */
+@media (max-width:640px){
+  .wx-mobile .group-composer,.mobile-shell .group-composer{
+    margin:0 6px max(env(safe-area-inset-bottom,0px),6px);
+    padding:6px 8px;border-radius:16px;gap:4px;
+  }
+  .group-round-status-bar.compact{min-height:24px;padding:2px 4px;font-size:11px}
+  .group-round-status-bar.compact .group-round-toggle{font-size:11px;padding:2px 6px}
+  .mobile-shell .group-workflow-bar,.wx-mobile .group-workflow-bar{
+    flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;gap:4px;padding:0;
+  }
+  .mobile-shell .group-workflow-bar::-webkit-scrollbar,
+  .wx-mobile .group-workflow-bar::-webkit-scrollbar{display:none}
+  .workflow-mode-btn,.workflow-hop-btn,.wx-toolbar-chip{
+    height:26px;min-height:26px;padding:0 9px;font-size:12px;flex:0 0 auto;white-space:nowrap;
+  }
+  .workflow-label{display:none}
+  .group-mode-auto-banner{
+    font-size:10.5px;line-height:1.35;padding:3px 7px;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .mobile-shell .group-target-chips.grouped,.wx-mobile .group-target-chips.grouped{
+    flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;gap:4px;padding:0;
+  }
+  .group-target-chip,.target-category-badge{
+    height:26px;min-height:26px;padding:0 9px;font-size:12px;flex:0 0 auto;white-space:nowrap;
+  }
+  .group-composer-hint{display:none}
+  .group-input-row{gap:5px;align-items:flex-end}
+  .direct-attach-btn{width:34px;height:34px;min-width:34px;padding:0;font-size:15px}
+  .mobile-shell .composer-input-box,.wx-mobile .composer-input-box{min-height:34px;border-radius:14px}
+  .mobile-shell .composer-input-box .group-chat-input,
+  .wx-mobile .composer-input-box .group-chat-input,
+  .wx-mobile .group-chat-input{
+    min-height:34px;max-height:84px;line-height:19px;
+    padding:7px 10px;font-size:14px;
+  }
+  .group-send-btn{min-height:34px;height:34px;padding:0 14px;font-size:13px}
+}

@@ -2533,6 +2533,18 @@ function effectiveTheme(): "light" | "dark" {
 function applyTheme(): void {
   const effective = effectiveTheme();
   document.documentElement.dataset.theme = effective;
+  // 背景色自动同步：主页/Muse/各平台页与系统栏共用同一底色
+  const appBgSolid = effective === "dark" ? "#090d1a" : "#eaefff";
+  document.documentElement.style.backgroundColor = appBgSolid;
+  document.documentElement.style.colorScheme = effective;
+  if (document.body) document.body.style.backgroundColor = appBgSolid;
+  let themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (!themeMeta) {
+    themeMeta = document.createElement("meta");
+    themeMeta.name = "theme-color";
+    document.head.appendChild(themeMeta);
+  }
+  themeMeta.content = appBgSolid;
   void invoke("set_app_theme", {
     mode: themeMode,
     effectiveDark: effective === "dark",
@@ -4029,17 +4041,6 @@ function isGroupModeAutoOn(gid: string): boolean { return !groupModeAutoOff[gid]
 function setGroupModeAuto(gid: string, on: boolean): void {
   if (on) delete groupModeAutoOff[gid]; else groupModeAutoOff[gid] = true;
   try { localStorage.setItem(GROUP_MODE_AUTO_KEY, JSON.stringify(groupModeAutoOff)); } catch {}
-}
-function groupModeAutoBannerText(gid: string, current: GroupWorkflowMode, draft: string, memberCount: number): string {
-  const rec = recommendGroupMode(draft, memberCount);
-  const cur = GROUP_MODE_LABELS[current];
-  const recLabel = GROUP_MODE_LABELS[rec.mode];
-  if (!isGroupModeAutoOn(gid)) {
-    return `手动模式：当前「${cur}」（已手动覆盖，自动推荐为「${recLabel}」— ${rec.reason}；点「自动」恢复自动选择）`;
-  }
-  return rec.mode === current
-    ? `自动模式：当前「${cur}」· 推荐「${recLabel}」— ${rec.reason}`
-    : `自动模式：当前「${cur}」· 发送时将自动切换为「${recLabel}」— ${rec.reason}（点模式按钮可手动覆盖）`;
 }
 let groupTaskFilter: "all" | GroupTaskCardStatus = "all";
 let drawerTaskFormOpen = false;
@@ -18549,7 +18550,7 @@ function renderGroupRightStage(state: ManagerSnapshot): string {
     selectedAutoChannels
   );
   const modeAutoOn = isGroupModeAutoOn(activeGroup.id);
-  const modeAutoBannerHtml = `<div id="group-mode-auto-banner" class="group-mode-auto-banner ${modeAutoOn ? "on" : "manual"}" role="status">${escapeHtml(groupModeAutoBannerText(activeGroup.id, workflowMode, draftVal, activeGroup.members.length))}</div>`;
+  const modeAutoBannerHtml = ""; // 姚总要求删掉功能解释行（自动模式说明）
   const modeAutoChipHtml = `<button class="wx-toolbar-chip ${modeAutoOn ? "active" : ""}" data-toggle-mode-auto="1" type="button" aria-pressed="${modeAutoOn}" title="${tHtml("开启后按任务类型自动推荐/切换并行·评审·接力·指挥官；手动点模式按钮即覆盖")}">${tHtml("自动选模式")}${modeAutoOn ? " ✓" : ""}</button>`;
   const atAllChipHtml = `<button class="wx-toolbar-chip" data-mention-all="1" type="button" title="${tHtml("在输入框插入 @全体成员，向全部有效成员发送")}">@${tHtml("全体成员")}</button>`;
   const knowledgeCount =
@@ -23344,10 +23345,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       syncInlineMentionAutoExclusion();
       updateComposerHint();
       syncMentionMenu();
-      const banner = document.querySelector<HTMLElement>("#group-mode-auto-banner");
-      if (banner) {
-        banner.textContent = groupModeAutoBannerText(activeGid, activeWorkflowMode, groupInputEl.value, activeGroup.members.length);
-      }
     });
     groupInputEl.addEventListener("click", () => {
       syncMentionMenu();

@@ -1335,7 +1335,7 @@ class AccountWebActivity : AppCompatActivity() {
             )
         }
 
-        // 姚总要求：去掉「返回账号」顶部栏，只保留透明背景返回箭头悬浮在内容左上角。
+        // 姚总要求：去掉「返回账号」顶部栏，只保留透明背景返回箭头；悬浮在左侧中部，避开页面左上角三横杠菜单。
         backBtn = Button(this).apply {
             text = "←"
             textSize = 22f
@@ -1354,7 +1354,7 @@ class AccountWebActivity : AppCompatActivity() {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.START,
+                Gravity.CENTER_VERTICAL or Gravity.START,
             )
             setOnClickListener {
                 if (popupWebView != null) {
@@ -1576,7 +1576,7 @@ class AccountWebActivity : AppCompatActivity() {
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             val bottomInset = maxOf(sysBars.bottom, ime.bottom)
             val backLp = backBtn.layoutParams as FrameLayout.LayoutParams
-            backLp.setMargins(sysBars.left + dp(2), sysBars.top + dp(2), 0, 0)
+            backLp.setMargins(sysBars.left + dp(2), 0, 0, 0)
             backBtn.layoutParams = backLp
             popupHeader.minimumHeight = dp(48) + sysBars.top
             popupHeader.setPadding(
