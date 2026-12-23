@@ -25,6 +25,8 @@ jobs:
       - run: npm ci
       - name: Fetch sing-box sidecar binaries
         run: node scripts/fetch-sing-box.mjs --targets aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Fetch Clash core sidecar binaries
+        run: node scripts/fetch-clash-core.mjs --targets aarch64-apple-darwin,x86_64-apple-darwin
       - env:
           DIEHAO_SERVER_URL: ${{ secrets.DIEHAO_SERVER_URL }}
           DIEHAO_PRO_PUBLIC_KEY_B64: ${{ secrets.DIEHAO_PRO_PUBLIC_KEY_B64 }}

@@ -413,6 +413,9 @@ export interface SubscriptionNode {
   server: string;
   port: number;
   outbound: unknown;
+  /** Original Clash proxy object, preserved verbatim for the bundled
+   * Clash core (Clash Verge style). Absent for URI-origin nodes. */
+  clashProxy?: unknown;
   enabled: boolean;
 }
 

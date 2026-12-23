@@ -1,5 +1,6 @@
 #[cfg(desktop)]
 mod browser_bridge;
+mod clash_core;
 mod desktop_tools;
 mod dispatch;
 mod doc_extract;
