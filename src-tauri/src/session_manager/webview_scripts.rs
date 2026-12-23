@@ -2703,6 +2703,7 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
             window.__maamAvatarKey = key;
             window.__maamAvatarAnimKey = key;
             window.__maamAvatarData = apng;
+            window.__maamAvatarIsAnim = true;
             window.__maamAvatarCheckedAt = Date.now();
           }
         } catch (_) {}
@@ -2713,7 +2714,13 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
 
     const extractAvatar = () => {
       const avatarNow = Date.now();
-      if (window.__maamAvatarData && avatarNow - (window.__maamAvatarCheckedAt || 0) < 120000) {
+      // Stability: re-scraping every 2 minutes re-captured the same avatar
+      // as different bytes (video frames / element size / signed URLs) and
+      // could pick another member's avatar once a group page rendered, so
+      // the stored avatar kept changing on its own. Keep the captured
+      // avatar for the page lifetime (animated) or 10 minutes (static);
+      // a genuine change is picked up on reload and confirmed backend-side.
+      if (window.__maamAvatarData && (window.__maamAvatarIsAnim || avatarNow - (window.__maamAvatarCheckedAt || 0) < 600000)) {
         return window.__maamAvatarData;
       }
       const selectors = [
@@ -2748,6 +2755,10 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
           if (el.closest && el.closest('.landing-rebus-avatar-slot')) continue;
           const r = el.getBoundingClientRect();
           if (!isHatchAvatar && (r.width < 16 || r.height < 16 || r.width > 520 || Math.abs(r.width - r.height) > 64)) continue;
+          // Own-avatar regions only: generic avatar selectors otherwise match
+          // other members' avatars in chat/group lists, flipping the stored
+          // avatar to whoever rendered first.
+          if (!isHatchAvatar && !(r.top < 180 || (el.closest && el.closest('header, nav, aside, [role="banner"], [role="navigation"], [role="complementary"]')))) continue;
           if (isHatchAvatar && r.width > 520) continue;
           if (el.tagName === 'IMG' && el.complete && el.naturalWidth >= 24 && el.naturalHeight >= 24) {
             if (isPlaceholderAvatarSrc(el.currentSrc || el.src, el.alt)) continue;

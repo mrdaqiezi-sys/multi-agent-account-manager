@@ -820,12 +820,24 @@ impl SessionManager {
           if tz_valid.is_some() {
             existing.timezone = tz_valid;
           }
-          if incoming.avatar_url.is_some()
-            && (existing.avatar_url.is_none()
+          // Avatar stability: each device re-captures the same avatar as
+          // different bytes, so "newer auth wins" made devices flip each
+          // other's avatar back and forth. Only fill an empty slot, follow
+          // an identity (cookie) change, or upgrade a degraded/http avatar
+          // to a rich data avatar.
+          if let Some(incoming_avatar) = &incoming.avatar_url {
+            let existing_usable = existing
+              .avatar_url
+              .as_deref()
+              .is_some_and(|cur| cur.starts_with("data:image/") && cur.len() >= 900);
+            let incoming_rich =
+              incoming_avatar.starts_with("data:image/") && incoming_avatar.len() >= 1200;
+            if existing.avatar_url.is_none()
               || accept_cookie
-              || incoming.auth_updated_at_ms >= existing.auth_updated_at_ms)
-          {
-            existing.avatar_url = incoming.avatar_url;
+              || (!existing_usable && incoming_rich)
+            {
+              existing.avatar_url = incoming.avatar_url.clone();
+            }
           }
           if incoming.lightweight_chat
             && !existing.provider_id.is_dot()

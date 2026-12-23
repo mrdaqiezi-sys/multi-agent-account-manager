@@ -2530,3 +2530,27 @@
     assert_eq!(preview.chars().count(), 1500);
     let _ = std::fs::remove_dir_all(&tmp);
   }
+
+  #[test]
+  fn avatar_stability_candidate_needs_confirmation_and_alternating_never_confirms() {
+    use super::webview_lifecycle::{avatar_candidate_confirmed, avatar_url_path_key};
+    // Signed query rotation is the same avatar.
+    assert_eq!(
+      avatar_url_path_key("https://cdn.example.com/a.png?sig=1"),
+      avatar_url_path_key("https://cdn.example.com/a.png?sig=2#x")
+    );
+    assert_ne!(
+      avatar_url_path_key("https://cdn.example.com/a.png?sig=1"),
+      avatar_url_path_key("https://cdn.example.com/b.png?sig=1")
+    );
+    let key = AccountKey {
+      provider_id: ProviderId::muse(),
+      uuid: format!("avatar-stability-{}", Uuid::new_v4()),
+    };
+    // First sighting never replaces the stored avatar immediately.
+    assert!(!avatar_candidate_confirmed(&key, "data:image/webp;base64,AAAA"));
+    // Alternating candidates (flip-flop) reset the counter each time.
+    assert!(!avatar_candidate_confirmed(&key, "data:image/webp;base64,BBBB"));
+    assert!(!avatar_candidate_confirmed(&key, "data:image/webp;base64,AAAA"));
+    assert!(!avatar_candidate_confirmed(&key, "data:image/webp;base64,BBBB"));
+  }

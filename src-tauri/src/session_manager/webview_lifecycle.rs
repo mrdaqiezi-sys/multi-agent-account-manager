@@ -1,5 +1,63 @@
 use super::*;
 
+/// Avatar stability guard (姚总: 头像会自己变).
+///
+/// Detected avatars come from webview scraping / protocol probes. The same
+/// person's avatar re-captures as different bytes every time (video frames,
+/// signed-URL query rotation, element-size-dependent canvas captures), and a
+/// scrape can briefly pick another member's avatar in a group page. Blindly
+/// overwriting on every differing value made avatars flip on their own.
+///
+/// Rule: once an account has a usable avatar, a *different* candidate must be
+/// observed identically at least twice (spanning >= 20s) before it replaces
+/// the current one. Alternating candidates reset the counter, so flip-flops
+/// never confirm. First avatar / degraded existing / identity change accept
+/// immediately (handled by caller).
+pub(super) fn avatar_candidate_confirmed(key: &AccountKey, candidate: &str) -> bool {
+  use std::collections::hash_map::DefaultHasher;
+  use std::hash::{Hash, Hasher};
+  static CANDIDATES: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, (u64, u32, u64)>>,
+  > = std::sync::OnceLock::new();
+  let map = CANDIDATES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+  let mut hasher = DefaultHasher::new();
+  candidate.hash(&mut hasher);
+  let hash = hasher.finish();
+  let map_key = format!("{}:{}", key.provider_id.as_str(), key.uuid);
+  let now = now_ms();
+  let mut guard = match map.lock() {
+    Ok(g) => g,
+    Err(poisoned) => poisoned.into_inner(),
+  };
+  // Bound growth: candidates are transient.
+  if guard.len() > 256 {
+    guard.retain(|_, (_, _, first)| now.saturating_sub(*first) < 600_000);
+  }
+  match guard.get_mut(&map_key) {
+    Some((h, count, first)) if *h == hash => {
+      *count = count.saturating_add(1);
+      if *count >= 2 && now.saturating_sub(*first) >= 20_000 {
+        guard.remove(&map_key);
+        true
+      } else {
+        false
+      }
+    }
+    _ => {
+      guard.insert(map_key, (hash, 1, now));
+      false
+    }
+  }
+}
+
+/// Path portion of an http(s) avatar URL, ignoring rotating signed query
+/// strings / fragments. Same path = same avatar, keep the stored URL instead
+/// of churning the <img> src on every probe.
+pub(super) fn avatar_url_path_key(url: &str) -> &str {
+  let end = url.find(['?', '#']).unwrap_or(url.len());
+  &url[..end]
+}
+
 impl SessionManager {
   #[cfg(desktop)]
   #[cfg_attr(not(has_local_extensions), allow(dead_code))]
@@ -5578,8 +5636,12 @@ impl SessionManager {
           .as_deref()
           .and_then(crate::storage::normalize_account_email)
       });
+    let mut identity_changed = false;
     if let Some(email) = detected_email {
       if target.account_email.as_deref() != Some(email.as_str()) {
+        // A different signed-in identity legitimately brings a new avatar;
+        // first-time email fill-in does not count as a change.
+        identity_changed = target.account_email.is_some();
         target.account_email = Some(email);
         changed = true;
       }
@@ -5623,8 +5685,20 @@ impl SessionManager {
           .is_some_and(|cur| cur.starts_with("data:image/") && cur.len() >= 1200);
         let degraded = existing_rich && clean_av.len() < 900;
         if !degraded && target.avatar_url.as_deref() != Some(clean_av) {
-          target.avatar_url = Some(clean_av.to_string());
-          changed = true;
+          // Stability: replacing a usable avatar needs a confirmed
+          // candidate (see avatar_candidate_confirmed); filling an empty /
+          // degraded slot or an identity change accepts immediately.
+          let existing_usable = target
+            .avatar_url
+            .as_deref()
+            .is_some_and(|cur| cur.starts_with("data:image/") && cur.len() >= 900);
+          if identity_changed
+            || !existing_usable
+            || avatar_candidate_confirmed(key, clean_av)
+          {
+            target.avatar_url = Some(clean_av.to_string());
+            changed = true;
+          }
         }
       } else if (clean_av.starts_with("https://") || clean_av.starts_with("http://"))
         && clean_av.len() < 2048
@@ -5634,8 +5708,19 @@ impl SessionManager {
           .as_deref()
           .is_some_and(|cur| cur.starts_with("data:image/"));
         if !has_cached_data && target.avatar_url.as_deref() != Some(clean_av) {
-          target.avatar_url = Some(clean_av.to_string());
-          changed = true;
+          let same_path = target.avatar_url.as_deref().is_some_and(|cur| {
+            avatar_url_path_key(cur) == avatar_url_path_key(clean_av)
+          });
+          // Signed URLs rotate their query string every probe; same path is
+          // the same avatar, so keep the stored URL instead of churning.
+          if !same_path
+            && (identity_changed
+              || target.avatar_url.is_none()
+              || avatar_candidate_confirmed(key, avatar_url_path_key(clean_av)))
+          {
+            target.avatar_url = Some(clean_av.to_string());
+            changed = true;
+          }
         }
       }
     }

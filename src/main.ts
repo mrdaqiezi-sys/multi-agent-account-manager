@@ -8412,7 +8412,13 @@ function processMuseCutoutAvatarAsync(rawUrl: string): void {
           if (encoded.startsWith("data:image/")) outUrl = encoded;
         }
       }
-      if (cutoutAvatarCache.size > 64) cutoutAvatarCache.clear();
+      // Evict oldest entries only; clearing the whole cache made every
+      // avatar flip back to the raw image and re-cutout on next render.
+      while (cutoutAvatarCache.size >= 64) {
+        const oldest = cutoutAvatarCache.keys().next().value;
+        if (oldest === undefined) break;
+        cutoutAvatarCache.delete(oldest);
+      }
       cutoutAvatarCache.set(rawUrl, outUrl);
       if (outUrl !== rawUrl) {
         document.querySelectorAll<HTMLImageElement>("img").forEach((el) => {
