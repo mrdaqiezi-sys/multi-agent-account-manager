@@ -1881,7 +1881,6 @@ impl SessionManager {
     webview_label: String,
     request_id: String,
     raw_json: String,
-    approved_by_user: bool,
   ) {
     use crate::desktop_tools::{
       classify_tool_risk, is_emergency_stopped,
@@ -1922,8 +1921,7 @@ impl SessionManager {
           let risk = classify_tool_risk(&act.tool, &act.args);
           let auto_pass = global_auto_enabled
             && !Self::is_catastrophic_desktop_command(&act.tool, &act.args);
-          let must_ask = !approved_by_user
-            && !auto_pass
+          let must_ask = !auto_pass
             && match (cu_settings.approval_mode, risk) {
               (_, DesktopToolRisk::ReadOnly) => false,
               (ComputerUseApprovalMode::AutoAll, _) => false,
@@ -1936,12 +1934,26 @@ impl SessionManager {
             need_confirm_labels.push(summarize_tool_call(&act.tool, &act.args));
           }
         }
-        if !need_confirm_labels.is_empty() {
+        // 原生审批：nonce 绑定 payload 哈希+账号+webview，决议只来自 manager UI
+        let native_approved = if need_confirm_labels.is_empty() {
+          true
+        } else {
+          let account_key = format!("{}:{}", key.provider_id.as_str(), key.uuid);
+          let (req, rx) = crate::desktop_tools::register_native_approval(
+            &raw_json, &account_key, &webview_label, need_confirm_labels.join("；"));
+          let approval_id = req.approval_id.clone();
+          let _ = app.emit_to("manager", "native-desktop-approval", &req);
+          match tokio::time::timeout(std::time::Duration::from_secs(300), rx).await {
+            Ok(Ok(v)) => v,
+            _ => { crate::desktop_tools::cancel_native_approval(&approval_id); false }
+          }
+        };
+        if !native_approved {
           needs_approval = true;
           (
             false,
             "本机".to_string(),
-            format!("需用户点击「允许执行」确认：{}", need_confirm_labels.join("；")),
+            format!("用户未批准或审批超时，已拒绝执行：{}", need_confirm_labels.join("；")),
           )
         } else {
           let mut parts = Vec::new();

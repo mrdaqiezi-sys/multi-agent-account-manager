@@ -405,12 +405,11 @@ pub fn sync_custom_providers(records: &[crate::storage::CustomProviderRecord]) {
       let mut allowed = vec![host];
       for extra in &rec.allowed_hosts {
         let clean = extra.trim().trim_start_matches('.').to_ascii_lowercase();
-        if !clean.is_empty() && !allowed.contains(&clean) {
+        // 精确域名白名单：拒绝通配 *，额外域名须用户显式填写
+        if !clean.is_empty() && clean != "*" && !clean.contains('*')
+          && clean.contains('.') && !allowed.contains(&clean) {
           allowed.push(clean);
         }
-      }
-      if !allowed.iter().any(|h| h == "*") {
-        allowed.push("*".to_string());
       }
       let short_name = if rec.short_name.trim().is_empty() {
         rec.name.trim().to_string()
@@ -529,7 +528,7 @@ pub fn classify_top_level_url(spec: &ProviderSpec, url: &Url, allow_blank: bool)
   if spec
     .allowed_hosts
     .iter()
-    .any(|allowed| allowed == "*" || host_matches(host, allowed))
+    .any(|allowed| allowed != "*" && host_matches(host, allowed))
     || is_embedded_widget_url(url, host)
   {
     NavigationDecision::AllowHttps

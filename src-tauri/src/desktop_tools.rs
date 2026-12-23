@@ -91,6 +91,67 @@ pub fn register_approval_waiter(approval_id: String) -> oneshot::Receiver<String
   rx
 }
 
+/// 原生审批状态机：nonce 由原生侧生成，绑定 payload 哈希+账号+webview+过期，
+/// 页面/扩展无法构造或回传批准。仅 manager webview 的 Tauri command 可决议。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeApprovalRequest {
+  pub approval_id: String,
+  pub payload_hash: String,
+  pub account_key: String,
+  pub webview_label: String,
+  pub summary: String,
+  pub expires_at_ms: u64,
+}
+struct NativeApprovalEntry {
+  payload_hash: String,
+  expires_at_ms: u64,
+  tx: oneshot::Sender<bool>,
+}
+static NATIVE_APPROVALS: OnceLock<Mutex<HashMap<String, NativeApprovalEntry>>> = OnceLock::new();
+fn native_approvals() -> &'static Mutex<HashMap<String, NativeApprovalEntry>> {
+  NATIVE_APPROVALS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+pub fn approval_payload_hash(raw_json: &str, account_key: &str, webview_label: &str) -> String {
+  use sha2::{Digest, Sha256};
+  let mut h = Sha256::new();
+  h.update(account_key.as_bytes()); h.update(b"\0");
+  h.update(webview_label.as_bytes()); h.update(b"\0");
+  h.update(raw_json.as_bytes());
+  format!("{:x}", h.finalize())
+}
+fn now_ms() -> u64 {
+  std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+    .map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+/// 注册一次性审批，返回 (请求[发 manager UI], 等待决议的 receiver)。5 分钟过期。
+pub fn register_native_approval(raw_json: &str, account_key: &str, webview_label: &str, summary: String)
+  -> (NativeApprovalRequest, oneshot::Receiver<bool>) {
+  let approval_id = uuid::Uuid::new_v4().hyphenated().to_string();
+  let payload_hash = approval_payload_hash(raw_json, account_key, webview_label);
+  let expires_at_ms = now_ms() + 300_000;
+  let (tx, rx) = oneshot::channel();
+  if let Ok(mut map) = native_approvals().lock() {
+    map.retain(|_, e| e.expires_at_ms > now_ms());
+    map.insert(approval_id.clone(), NativeApprovalEntry { payload_hash: payload_hash.clone(), expires_at_ms, tx });
+  }
+  (NativeApprovalRequest { approval_id, payload_hash, account_key: account_key.to_string(),
+    webview_label: webview_label.to_string(), summary, expires_at_ms }, rx)
+}
+/// 仅供 manager command 调用：校验 nonce 存在、未过期、哈希一致，一次性消费。
+pub fn resolve_native_approval(approval_id: &str, payload_hash: &str, approved: bool) -> bool {
+  let entry = native_approvals().lock().ok().and_then(|mut m| m.remove(approval_id));
+  match entry {
+    Some(e) if e.expires_at_ms > now_ms() && e.payload_hash == payload_hash => {
+      let _ = e.tx.send(approved); true
+    }
+    _ => false,
+  }
+}
+pub fn cancel_native_approval(approval_id: &str) {
+  if let Ok(mut m) = native_approvals().lock() { m.remove(approval_id); }
+}
+
 pub fn resolve_pending_desktop_approval(approval_id: &str, decision: &str) -> bool {
   let sender = approval_waiters()
     .lock()
@@ -507,11 +568,10 @@ pub fn build_webview_desktop_bridge_js(
       return btoa(utf8).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     }}
 
-    function postToNative(requestId, rawJson, approved) {{
+    function postToNative(requestId, rawJson) {{
       if (isDesktop) {{
         try {{
           var url = 'diehao-desktop://action?id=' + encodeURIComponent(requestId)
-            + '&approved=' + (approved ? '1' : '0')
             + '&payload=' + encodeURIComponent(toUrlSafeB64(rawJson));
           window.location.href = url;
           return true;
@@ -519,15 +579,14 @@ pub fn build_webview_desktop_bridge_js(
       }}
       var payloadStr = JSON.stringify({{
         requestId: requestId,
-        rawJson: rawJson,
-        approved: !!approved
+        rawJson: rawJson
       }});
       if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.diehaoDesktop) {{
         window.webkit.messageHandlers.diehaoDesktop.postMessage(payloadStr);
         return true;
       }}
       if (window.__diehaoDesktop && typeof window.__diehaoDesktop.postAction === 'function') {{
-        window.__diehaoDesktop.postAction(requestId, rawJson, !!approved);
+        window.__diehaoDesktop.postAction(requestId, rawJson);
         return true;
       }}
       return false;
@@ -569,7 +628,7 @@ pub fn build_webview_desktop_bridge_js(
       span.textContent = (isDesktop ? '💻 正在本机执行：' : '💻 正在远程电脑执行：') + formatBatchSummary(info.items) + ' …';
       card.appendChild(span);
       pendingRequests.set(reqId, {{ el: el, card: card, info: info, fp: fp }});
-      if (!postToNative(reqId, info.rawJson, approved)) {{
+      if (!postToNative(reqId, info.rawJson)) {{
         pendingRequests.delete(reqId);
         inFlightJson.delete(info.rawJson);
         card.textContent = '❌ 无法连接叠号原生控制桥';
@@ -590,7 +649,7 @@ pub fn build_webview_desktop_bridge_js(
       btnOk.textContent = isBaseline ? '在电脑上执行' : '允许执行';
       btnOk.style.cssText = 'padding:5px 10px;border:none;border-radius:7px;background:#2563eb;color:#fff;font-size:12px;font-weight:600;cursor:pointer;';
       btnOk.onclick = function() {{
-        triggerExecute(el, info, true, true);
+        triggerExecute(el, info, false, true);
       }};
       var btnCancel = document.createElement('button');
       btnCancel.type = 'button';
@@ -636,11 +695,8 @@ pub fn build_webview_desktop_bridge_js(
           return;
         }}
         processedEls.add(el);
-        if (isDesktop || isReadOnlyBatch(latest.items)) {{
-          triggerExecute(el, latest, isDesktop ? true : false, false);
-        }} else {{
-          renderManualOrApproval(el, latest, false);
-        }}
+        // 桥只上报候选、渲染确认卡，绝不自动执行；批准由原生管理器 UI 决议
+        renderManualOrApproval(el, latest, false);
       }}, isDesktop ? 650 : 900);
       blockTimers.set(el, timer);
     }}
@@ -1268,14 +1324,14 @@ pub fn classify_tool_risk(name: &str, args: &Value) -> DesktopToolRisk {
       if matches!(action, "write" | "write_image") {
         DesktopToolRisk::Gui
       } else {
-        DesktopToolRisk::ReadOnly
+        DesktopToolRisk::Gui // 剪贴板读取需审批，不再免审批
       }
     }
     "desktop_file" => {
       if args.get("action").and_then(|v| v.as_str()) == Some("write") {
         DesktopToolRisk::HighRisk
       } else {
-        DesktopToolRisk::ReadOnly
+        DesktopToolRisk::Gui // file read/list 需审批（AlwaysAsk），敏感路径另行硬拦截
       }
     }
     "desktop_shell" => DesktopToolRisk::HighRisk,
@@ -2522,6 +2578,10 @@ $title = if ($win) {{ [string]$win.Current.Name }} else {{ '' }}
           .filter(|s| !s.is_empty())
           .ok_or_else(|| "文件路径不能为空".to_string())?;
         let path = expand_user_path(raw_path);
+        let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if let Some(reason) = detect_sensitive_file_path(&canonical) {
+          return Err(format!("安全策略拒绝访问敏感凭据路径（{reason}）：{}", canonical.display()));
+        }
         match action {
           "list" => {
             let rd = std::fs::read_dir(&path)
@@ -3416,7 +3476,7 @@ mod tests {
     );
     assert_eq!(
       classify_tool_risk("desktop_clipboard", &json!({"action": "read"})),
-      DesktopToolRisk::ReadOnly
+      DesktopToolRisk::Gui
     );
     assert_eq!(
       classify_tool_risk("desktop_clipboard", &json!({"action": "write"})),
@@ -3432,7 +3492,7 @@ mod tests {
     );
     assert_eq!(
       classify_tool_risk("desktop_file", &json!({"action": "read", "path": "/tmp/a"})),
-      DesktopToolRisk::ReadOnly
+      DesktopToolRisk::Gui
     );
     assert_eq!(
       classify_tool_risk("desktop_file", &json!({"action": "write", "path": "/tmp/a"})),
@@ -3442,6 +3502,30 @@ mod tests {
       classify_tool_risk("desktop_shell", &json!({"command": "ls"})),
       DesktopToolRisk::HighRisk
     );
+  }
+
+  #[test]
+  fn native_approval_nonce_bound_to_hash_one_shot() {
+    // 假账号构造 approved 无效：只有原生 nonce+哈希一致才决议，且一次性
+    let (req, mut rx) = register_native_approval(
+      r#"{"tool":"desktop_shell","args":{"command":"id"}}"#, "custom:fake", "wv-fake", "shell".into());
+    assert!(!resolve_native_approval(&req.approval_id, "deadbeef", true));
+    assert!(rx.try_recv().is_err());
+    let (req2, mut rx2) = register_native_approval(
+      r#"{"tool":"desktop_shell","args":{"command":"id"}}"#, "custom:fake", "wv-fake", "shell".into());
+    assert!(resolve_native_approval(&req2.approval_id, &req2.payload_hash, true));
+    assert_eq!(rx2.try_recv(), Ok(true));
+    assert!(!resolve_native_approval(&req2.approval_id, &req2.payload_hash, true));
+    // 哈希绑定账号/webview/payload，任一不同即不同
+    assert_ne!(req.payload_hash,
+      approval_payload_hash(r#"{"tool":"desktop_shell","args":{"command":"id"}}"#, "custom:other", "wv-fake"));
+  }
+
+  #[test]
+  fn bridge_js_never_auto_executes_or_sends_approved() {
+    let js = build_webview_desktop_bridge_js(Some("Linux"), &[], true);
+    assert!(!js.contains("&approved="));
+    assert!(!js.contains("triggerExecute(el, latest, isDesktop"));
   }
 
   #[test]

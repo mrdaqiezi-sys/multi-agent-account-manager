@@ -18,6 +18,7 @@ const POOL_COOLDOWN: Duration = Duration::from_secs(60);
 
 struct BridgeEntry {
   local_url: url::Url,
+  expected_auth: Arc<str>,
   shutdown: Option<tokio::sync::oneshot::Sender<()>>,
   last_used_ms: Arc<AtomicU64>,
   alive: Arc<AtomicBool>,
@@ -32,6 +33,79 @@ fn is_transient_accept_error(err: &std::io::Error) -> bool {
       | std::io::ErrorKind::ConnectionReset
       | std::io::ErrorKind::TimedOut
   ) || matches!(err.raw_os_error(), Some(24 | 23 | 55 | 105 | 12))
+}
+
+/// Per-listener random credentials for local proxy inbounds. The credential
+/// only travels inside the in-memory local proxy URL handed to the webview /
+/// HTTP client; other local processes scanning loopback ports get 407.
+fn random_local_proxy_credentials() -> (String, String) {
+  use rand::rngs::OsRng;
+  use rand::RngCore;
+  let mut user = [0u8; 8];
+  let mut pass = [0u8; 24];
+  OsRng.fill_bytes(&mut user);
+  OsRng.fill_bytes(&mut pass);
+  let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+  (format!("maam-{}", hex(&user)), hex(&pass))
+}
+
+fn local_proxy_url(port: u16, user: &str, pass: &str) -> Result<url::Url, String> {
+  url::Url::parse(&format!("http://{user}:{pass}@127.0.0.1:{port}"))
+    .map_err(|e| format!("生成本地代理地址失败: {e}"))
+}
+
+fn expected_proxy_auth(user: &str, pass: &str) -> Arc<str> {
+  let token = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}"));
+  Arc::from(format!("Basic {token}").as_str())
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+  if a.len() != b.len() {
+    return false;
+  }
+  let mut diff = 0u8;
+  for (x, y) in a.iter().zip(b.iter()) {
+    diff |= x ^ y;
+  }
+  diff == 0
+}
+
+fn proxy_authorized(head: &str, expected_auth: &str) -> bool {
+  head.lines().skip(1).take_while(|line| !line.is_empty()).any(|line| {
+    line
+      .split_once(':')
+      .is_some_and(|(name, value)| {
+        name.trim().eq_ignore_ascii_case("proxy-authorization")
+          && constant_time_eq(value.trim().as_bytes(), expected_auth.as_bytes())
+      })
+  })
+}
+
+async fn reject_unauthorized_proxy_client(client: &mut TcpStream) {
+  let _ = client
+    .write_all(
+      b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"maam-local\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+}
+
+/// Local proxy inbounds must not be usable to reach loopback/private targets
+/// (SSRF into local services), regardless of upstream node.
+fn reject_private_proxy_target(method: &str, target: &str) -> bool {
+  let host = if method.eq_ignore_ascii_case("CONNECT") {
+    match split_host_port(target, 443) {
+      Ok((host, _)) => host,
+      Err(_) => return true,
+    }
+  } else {
+    match url::Url::parse(target) {
+      Ok(url) => url.host_str().unwrap_or_default().to_string(),
+      Err(_) => return true,
+    }
+  };
+  let clean = host.trim().trim_matches(['[', ']']);
+  is_loopback_or_private_host(clean)
+    || clean.eq_ignore_ascii_case("metadata.google.internal")
 }
 
 const MAX_WEBVIEW_BRIDGE_ENTRIES: usize = 48;
@@ -260,6 +334,7 @@ type PoolListenerEntry = (
   Arc<AtomicBool>,
   Arc<AtomicBool>,
   Arc<AtomicU64>,
+  Arc<str>,
 );
 static POOL_ACCOUNT_MAP: OnceLock<Mutex<HashMap<String, PoolListenerEntry>>> = OnceLock::new();
 
@@ -287,7 +362,7 @@ pub fn invalidate_unreachable_pool_listeners() {
     };
     guard
       .iter()
-      .filter_map(|(k, (u, _, _, alive, checked))| {
+      .filter_map(|(k, (u, _, _, alive, checked, _))| {
         Some((k.clone(), u.port()?, Arc::clone(alive), Arc::clone(checked)))
       })
       .collect()
@@ -305,7 +380,7 @@ pub fn invalidate_unreachable_pool_listeners() {
   if !dead_keys.is_empty() {
     if let Ok(mut guard) = map.lock() {
       for key in dead_keys {
-        if let Some((_, _, _, alive, _)) = guard.get(&key) {
+        if let Some((_, _, _, alive, _, _)) = guard.get(&key) {
           if !alive.load(Ordering::Acquire) {
             guard.remove(&key);
           }
@@ -325,7 +400,7 @@ pub fn is_dynamic_rotating_proxy(proxy_url: &url::Url) -> bool {
   let Ok(guard) = map.lock() else {
     return false;
   };
-  guard.values().any(|(local_url, _, dyn_flag, alive, _)| {
+  guard.values().any(|(local_url, _, dyn_flag, alive, _, _)| {
     alive.load(Ordering::Acquire)
       && local_url.as_str() == proxy_url.as_str()
       && dyn_flag.load(Ordering::Relaxed)
@@ -344,7 +419,7 @@ pub fn resolve_pool_http_proxy(
   }
   let map = POOL_ACCOUNT_MAP.get_or_init(|| Mutex::new(HashMap::new()));
   let mut guard = map.lock().map_err(|_| "代理池路由锁异常".to_string())?;
-  if let Some((local_url, state_arc, dyn_flag, alive, last_checked_ms)) = guard.get(account_uuid) {
+  if let Some((local_url, state_arc, dyn_flag, alive, last_checked_ms, _)) = guard.get(account_uuid) {
     #[cfg_attr(not(target_os = "ios"), allow(unused_mut))]
     let mut still_alive = alive.load(Ordering::Acquire);
     #[cfg(target_os = "ios")]
@@ -402,8 +477,9 @@ pub fn resolve_pool_http_proxy(
   let local_addr = std_listener
     .local_addr()
     .map_err(|e| format!("获取代理池端口失败: {e}"))?;
-  let local_url = url::Url::parse(&format!("http://127.0.0.1:{}", local_addr.port()))
-    .map_err(|e| format!("生成代理池地址失败: {e}"))?;
+  let (proxy_user, proxy_pass) = random_local_proxy_credentials();
+  let local_url = local_proxy_url(local_addr.port(), &proxy_user, &proxy_pass)?;
+  let expected_auth = expected_proxy_auth(&proxy_user, &proxy_pass);
 
   let local_port = local_addr.port();
   let dyn_flag = Arc::new(AtomicBool::new(dynamic_rotating));
@@ -417,6 +493,7 @@ pub fn resolve_pool_http_proxy(
     dynamic_rotating,
   )));
   let state_for_task = Arc::clone(&state_arc);
+  let expected_auth_for_task = Arc::clone(&expected_auth);
   tauri::async_runtime::spawn(async move {
     let Ok(listener) = TcpListener::from_std(std_listener) else {
       alive_for_task.store(false, Ordering::Release);
@@ -428,8 +505,9 @@ pub fn resolve_pool_http_proxy(
         Ok((stream, _)) => {
           consecutive_errs = 0;
           let st = Arc::clone(&state_for_task);
+          let auth = Arc::clone(&expected_auth_for_task);
           tauri::async_runtime::spawn(async move {
-            if let Err(err) = handle_pool_client(stream, st).await {
+            if let Err(err) = handle_pool_client(stream, st, &auth).await {
               record_bridge_error(local_port, &err);
             }
           });
@@ -452,6 +530,7 @@ pub fn resolve_pool_http_proxy(
       dyn_flag,
       alive,
       Arc::new(AtomicU64::new(now_unix_ms())),
+      expected_auth,
     ),
   );
   Ok(local_url)
@@ -471,7 +550,7 @@ pub fn update_account_pool_route_if_present(
     let Ok(guard) = map.lock() else {
       return;
     };
-    let Some((_, state_arc, dyn_flag, _, _)) = guard.get(account_uuid) else {
+    let Some((_, state_arc, dyn_flag, _, _, _)) = guard.get(account_uuid) else {
       return;
     };
     (Arc::clone(state_arc), Arc::clone(dyn_flag))
@@ -835,7 +914,7 @@ pub fn sync_pool_routes(pool_id: &str, proxies: &[url::Url], dynamic_rotating: b
   let Ok(guard) = map.lock() else {
     return;
   };
-  for (_, (_, state_arc, dyn_flag, _, _)) in guard.iter() {
+  for (_, (_, state_arc, dyn_flag, _, _, _)) in guard.iter() {
     let pid = pool_id.to_string();
     let list = proxies.to_vec();
     match state_arc.try_write() {
@@ -903,8 +982,9 @@ fn resolve_http_proxy_bridge(upstream: &url::Url, public_only: bool) -> Result<u
   let local_addr = std_listener
     .local_addr()
     .map_err(|e| format!("获取本地代理端口失败: {e}"))?;
-  let local_url = url::Url::parse(&format!("http://127.0.0.1:{}", local_addr.port()))
-    .map_err(|e| format!("生成本地代理地址失败: {e}"))?;
+  let (proxy_user, proxy_pass) = random_local_proxy_credentials();
+  let local_url = local_proxy_url(local_addr.port(), &proxy_user, &proxy_pass)?;
+  let expected_auth = expected_proxy_auth(&proxy_user, &proxy_pass);
 
   let max_entries = if public_only {
     MAX_MEDIA_BRIDGE_ENTRIES
@@ -935,6 +1015,7 @@ fn resolve_http_proxy_bridge(upstream: &url::Url, public_only: bool) -> Result<u
   let last_used_for_task = Arc::clone(&last_used_ms);
   let alive = Arc::new(AtomicBool::new(true));
   let alive_for_task = Arc::clone(&alive);
+  let expected_auth_for_task = Arc::clone(&expected_auth);
   tauri::async_runtime::spawn(async move {
     let Ok(listener) = TcpListener::from_std(std_listener) else {
       alive_for_task.store(false, Ordering::Release);
@@ -950,8 +1031,9 @@ fn resolve_http_proxy_bridge(upstream: &url::Url, public_only: bool) -> Result<u
               consecutive_errs = 0;
               last_used_for_task.store(crate::storage::now_ms(), Ordering::Relaxed);
               let upstream_clone = upstream_owned.clone();
+              let auth = Arc::clone(&expected_auth_for_task);
               tauri::async_runtime::spawn(async move {
-                if let Err(err) = handle_client(stream, upstream_clone, public_only).await {
+                if let Err(err) = handle_client(stream, upstream_clone, public_only, &auth).await {
                   record_bridge_error(local_port, &err);
                 }
               });
@@ -972,6 +1054,7 @@ fn resolve_http_proxy_bridge(upstream: &url::Url, public_only: bool) -> Result<u
     key,
     BridgeEntry {
       local_url: local_url.clone(),
+      expected_auth,
       shutdown: Some(shutdown_tx),
       last_used_ms,
       alive,
@@ -1447,7 +1530,7 @@ async fn finish_tunnel(
   Ok(())
 }
 
-async fn handle_client(mut client: TcpStream, upstream: url::Url, public_only: bool) -> Result<(), String> {
+async fn handle_client(mut client: TcpStream, upstream: url::Url, public_only: bool, expected_auth: &str) -> Result<(), String> {
   let _ = client.set_nodelay(true);
   let (buf, head_end) = tokio::time::timeout(CONNECT_TIMEOUT, read_http_head(&mut client))
     .await
@@ -1459,6 +1542,17 @@ async fn handle_client(mut client: TcpStream, upstream: url::Url, public_only: b
   let target = parts.next().ok_or_else(|| "缺少请求目标".to_string())?;
   let version = parts.next().unwrap_or("HTTP/1.1");
   let extra_bytes = &buf[head_end..];
+
+  if !proxy_authorized(head_str, expected_auth) {
+    reject_unauthorized_proxy_client(&mut client).await;
+    return Err("本地代理鉴权失败，已拒绝未授权本地进程".to_string());
+  }
+  if reject_private_proxy_target(method, target) {
+    let _ = client
+      .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+      .await;
+    return Err("本地代理拒绝私网/回环目标".to_string());
+  }
 
   if public_only {
     return handle_public_media_request(client, &upstream, head_str, method, target, extra_bytes).await;
@@ -1607,7 +1701,7 @@ async fn handle_public_media_request(
   }
 }
 
-async fn handle_pool_client(mut client: TcpStream, state: Arc<RwLock<PoolRouteState>>) -> Result<(), String> {
+async fn handle_pool_client(mut client: TcpStream, state: Arc<RwLock<PoolRouteState>>, expected_auth: &str) -> Result<(), String> {
   let _ = client.set_nodelay(true);
   let (buf, head_end) = tokio::time::timeout(CONNECT_TIMEOUT, read_http_head(&mut client))
     .await
@@ -1619,6 +1713,17 @@ async fn handle_pool_client(mut client: TcpStream, state: Arc<RwLock<PoolRouteSt
   let target = parts.next().ok_or_else(|| "缺少请求目标".to_string())?;
   let version = parts.next().unwrap_or("HTTP/1.1");
   let extra_bytes = &buf[head_end..];
+
+  if !proxy_authorized(head_str, expected_auth) {
+    reject_unauthorized_proxy_client(&mut client).await;
+    return Err("代理池本地入口鉴权失败，已拒绝未授权本地进程".to_string());
+  }
+  if reject_private_proxy_target(method, target) {
+    let _ = client
+      .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+      .await;
+    return Err("代理池拒绝私网/回环目标".to_string());
+  }
 
   let (candidates, proxies_snapshot) = {
     let mut guard = state.write().await;
@@ -1743,8 +1848,29 @@ mod tests {
       ))
       .await
       .unwrap();
-      stream
+      // Unauthenticated local process must get 407.
+      let mut anon = TcpStream::connect(format!(
+        "127.0.0.1:{}",
+        local_proxy.port().unwrap()
+      ))
+      .await
+      .unwrap();
+      anon
         .write_all(b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+        .await
+        .unwrap();
+      let (resp, end) = read_http_head(&mut anon).await.unwrap();
+      assert!(std::str::from_utf8(&resp[..end]).unwrap().contains("407"));
+      drop(anon);
+
+      let auth = build_basic_auth_header(&local_proxy).unwrap();
+      stream
+        .write_all(
+          format!(
+            "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nProxy-Authorization: {auth}\r\n\r\n"
+          )
+          .as_bytes(),
+        )
         .await
         .unwrap();
       let (resp, end) = read_http_head(&mut stream).await.unwrap();
@@ -1779,8 +1905,14 @@ mod tests {
     let mut stream = TcpStream::connect(format!("127.0.0.1:{}", local_pool.port().unwrap()))
       .await
       .unwrap();
+    let auth = build_basic_auth_header(&local_pool).unwrap();
     stream
-      .write_all(b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+      .write_all(
+        format!(
+          "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nProxy-Authorization: {auth}\r\n\r\n"
+        )
+        .as_bytes(),
+      )
       .await
       .unwrap();
     let (resp, end) = read_http_head(&mut stream).await.unwrap();
@@ -1795,7 +1927,12 @@ mod tests {
       .await
       .unwrap();
     blocked_stream
-      .write_all(b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n")
+      .write_all(
+        format!(
+          "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\nProxy-Authorization: {auth}\r\n\r\n"
+        )
+        .as_bytes(),
+      )
       .await
       .unwrap();
     let (fail_resp, fail_end) = read_http_head(&mut blocked_stream).await.unwrap();
@@ -1825,6 +1962,24 @@ mod tests {
     let e2 = expand_per_connection_rand_placeholder(&tpl_url).into_owned();
     assert!(!e1.as_str().contains("7B") && !e1.as_str().contains("{rand}"));
     assert_ne!(e1.username(), e2.username());
+  }
+
+  #[test]
+  fn local_proxy_auth_and_private_target_guards() {
+    let expected = expected_proxy_auth("maam-test", "secret");
+    assert!(proxy_authorized(
+      &format!("CONNECT example.com:443 HTTP/1.1\r\nProxy-Authorization: {expected}\r\n\r\n"),
+      &expected
+    ));
+    assert!(!proxy_authorized(
+      "CONNECT example.com:443 HTTP/1.1\r\nHost: example.com\r\n\r\n",
+      &expected
+    ));
+    assert!(reject_private_proxy_target("CONNECT", "127.0.0.1:8080"));
+    assert!(reject_private_proxy_target("CONNECT", "192.168.1.1:443"));
+    assert!(reject_private_proxy_target("CONNECT", "[::1]:443"));
+    assert!(reject_private_proxy_target("GET", "http://169.254.169.254/latest/meta-data/"));
+    assert!(!reject_private_proxy_target("CONNECT", "example.com:443"));
   }
 
   #[test]

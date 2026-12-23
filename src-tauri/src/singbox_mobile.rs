@@ -239,7 +239,7 @@ fn partition_valid_nodes_mobile(
 }
 
 fn loopback_url(port: u16) -> Url {
-  Url::parse(&format!("http://127.0.0.1:{port}")).expect("valid loopback proxy URL")
+  Url::parse(&super::local_proxy_url(port)).expect("valid loopback proxy URL")
 }
 
 pub fn get_pool_local_nodes(pool_id: &str) -> Vec<PoolLocalNode> {

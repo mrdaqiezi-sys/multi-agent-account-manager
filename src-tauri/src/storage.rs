@@ -3579,6 +3579,11 @@ pub fn save_store_atomic(path: &Path, store: &AccountsStoreFile) -> Result<(), S
       .map_err(|e| format!("同步临时配置文件失败: {e}"))?;
   }
 
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
+  }
   fs::rename(&tmp_path, path).map_err(|e| {
     let _ = fs::remove_file(&tmp_path);
     format!("原子替换 accounts.json 失败: {e}")

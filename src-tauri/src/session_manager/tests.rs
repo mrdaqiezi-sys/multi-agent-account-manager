@@ -1,5 +1,7 @@
   use super::*;
   use crate::storage::save_store_atomic;
+  #[cfg(not(desktop))]
+  use crate::storage::DirectApprovalOption;
 
   fn make_test_account(provider_id: ProviderId, uuid: &str, alias: &str) -> AccountRecord {
     AccountRecord {

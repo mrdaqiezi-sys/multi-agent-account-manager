@@ -847,6 +847,7 @@ export interface UpdateCheckResult {
   pubDate: string | null;
   downloadUrl: string | null;
   sha256: string | null;
+  signature: string | null;
   filename: string | null;
   size: number | null;
   releasePageUrl: string;
@@ -1099,6 +1100,8 @@ export interface CloudSyncPushResult {
 export interface CloudSyncConfigQrResult {
   configUri: string;
   qrSvg: string;
+  oneTimeCode: string;
+  expiresAtMs: number;
 }
 
 export interface WebDavTestResult {

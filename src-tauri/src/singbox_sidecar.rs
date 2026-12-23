@@ -6,6 +6,43 @@ use std::collections::HashSet;
 use std::time::Duration;
 use url::Url;
 
+/// Per-process random credentials for sing-box local inbounds + clash API.
+/// Only handed out inside in-memory local proxy URLs; config files holding
+/// them are written 0600. Other local processes get auth failures.
+pub fn local_inbound_credentials() -> &'static (String, String) {
+  static CREDS: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+  CREDS.get_or_init(|| {
+    use rand::rngs::OsRng;
+    use rand::RngCore;
+    let mut user = [0u8; 8];
+    let mut pass = [0u8; 24];
+    OsRng.fill_bytes(&mut user);
+    OsRng.fill_bytes(&mut pass);
+    let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    (format!("maam-{}", hex(&user)), hex(&pass))
+  })
+}
+
+pub fn local_proxy_url(port: u16) -> String {
+  let (user, pass) = local_inbound_credentials();
+  format!("http://{user}:{pass}@127.0.0.1:{port}")
+}
+
+fn local_inbound_users() -> Value {
+  let (user, pass) = local_inbound_credentials();
+  json!([{ "username": user, "password": pass }])
+}
+
+fn write_singbox_config_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+  std::fs::write(path, bytes)?;
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+  }
+  Ok(())
+}
+
 const SUBSCRIPTION_USER_AGENTS: &[&str] = &[
   "clash.meta/1.19.15",
   "clash-verge/v2.4.7",
@@ -1348,44 +1385,56 @@ fn format_error_chain(err: &(dyn std::error::Error + 'static)) -> String {
   parts.join(": ")
 }
 
+/// 订阅 URL 校验：仅 https、公网主机（拒私网/回环/元数据/内网域名）、无 userinfo。
+/// 本地订阅内容走 parse_subscription_content，不经此网络路径。
+fn validate_subscription_url(raw: &str) -> Result<url::Url, String> {
+  let parsed = url::Url::parse(raw.trim()).map_err(|_| "订阅链接格式无效".to_string())?;
+  if parsed.scheme() != "https" {
+    return Err("订阅链接仅允许 HTTPS（本地内容请直接粘贴）".to_string());
+  }
+  if !parsed.username().is_empty() || parsed.password().is_some() {
+    return Err("订阅链接不得包含账号密码".to_string());
+  }
+  if !crate::protocol_client::is_safe_public_url(parsed.as_str(), true) {
+    return Err("订阅链接指向私网/本机/保留地址，已拦截".to_string());
+  }
+  Ok(parsed)
+}
+
 async fn send_subscription_get(
   url: &str,
-  accept_invalid_certs: bool,
   no_proxy: bool,
   user_agent: &str,
 ) -> Result<reqwest::Response, reqwest::Error> {
-  let mut builder = if accept_invalid_certs {
-    crate::platform::new_reqwest_client_builder_insecure_http1()
-      .no_gzip()
-      .no_deflate()
-  } else {
-    crate::platform::new_reqwest_client_builder()
-  }
-  .connect_timeout(Duration::from_secs(6))
-  .timeout(Duration::from_secs(12))
-  .user_agent(user_agent);
-  if no_proxy {
-    builder = builder.no_proxy();
-  }
+  let builder = crate::platform::new_reqwest_client_builder()
+    .connect_timeout(Duration::from_secs(6))
+    .timeout(Duration::from_secs(12))
+    .redirect(reqwest::redirect::Policy::custom(|attempt| {
+      // 逐跳复验：重定向不得降级 http 或跳私网
+      if attempt.previous().len() >= 5 {
+        attempt.error("订阅重定向次数过多")
+      } else if validate_subscription_url(attempt.url().as_str()).is_ok() {
+        attempt.follow()
+      } else {
+        attempt.error("订阅重定向到未授权地址")
+      }
+    }))
+    .user_agent(user_agent);
+  let builder = if no_proxy { builder.no_proxy() } else { builder };
   let client = builder.build()?;
-  let mut req = client
+  client
     .get(url)
-    .header(reqwest::header::ACCEPT, "*/*");
-  if accept_invalid_certs {
-    req = req
-      .header(reqwest::header::ACCEPT_ENCODING, "identity")
-      .header(reqwest::header::CONNECTION, "close");
-  }
-  req.send().await
+    .header(reqwest::header::ACCEPT, "*/*")
+    .send()
+    .await
 }
 
 async fn fetch_via_reqwest(
   url: &str,
-  accept_invalid_certs: bool,
   no_proxy: bool,
   user_agent: &str,
 ) -> Result<Vec<SubscriptionNode>, String> {
-  let mut resp = send_subscription_get(url, accept_invalid_certs, no_proxy, user_agent)
+  let mut resp = send_subscription_get(url, no_proxy, user_agent)
     .await
     .map_err(|e| format!("拉取订阅失败: {}", format_error_chain(&e)))?;
   let status = resp.status();
@@ -1431,58 +1480,12 @@ async fn fetch_via_reqwest(
   }
 }
 
-#[cfg(desktop)]
-async fn fetch_via_system_curl(url: &str, user_agent: &str) -> Result<Vec<SubscriptionNode>, String> {
-  let target = url.to_string();
-  let ua = user_agent.to_string();
-  let out = tokio::task::spawn_blocking(move || {
-    let mut cmd = std::process::Command::new("curl");
-    cmd
-      .args([
-        "-sSLk",
-        "--compressed",
-        "--max-time",
-        "25",
-        "-A",
-        &ua,
-        "--",
-        &target,
-      ])
-      .stdin(std::process::Stdio::null())
-      .stdout(std::process::Stdio::piped())
-      .stderr(std::process::Stdio::piped());
-    #[cfg(windows)]
-    {
-      use std::os::windows::process::CommandExt;
-      const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-      cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    cmd.output()
-  })
-  .await
-  .map_err(|e| format!("curl 调用失败: {e}"))?
-  .map_err(|e| format!("执行 curl 失败: {e}"))?;
-
-  if !out.status.success() && out.stdout.is_empty() {
-    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    return Err(if err.is_empty() {
-      format!("curl 请求失败 ({})", out.status)
-    } else {
-      format!("curl 请求失败: {err}")
-    });
-  }
-  let body = String::from_utf8_lossy(&out.stdout);
-  let clean_body = body.strip_prefix('\u{feff}').unwrap_or(&body);
-  parse_subscription_content(clean_body)
-}
-
 async fn race_subscription_fetch(
   url: &str,
-  accept_invalid_certs: bool,
   user_agent: &str,
 ) -> Result<Vec<SubscriptionNode>, String> {
-  let f_proxy = fetch_via_reqwest(url, accept_invalid_certs, false, user_agent);
-  let f_direct = fetch_via_reqwest(url, accept_invalid_certs, true, user_agent);
+  let f_proxy = fetch_via_reqwest(url, false, user_agent);
+  let f_direct = fetch_via_reqwest(url, true, user_agent);
   tokio::pin!(f_proxy);
   tokio::pin!(f_direct);
   tokio::select! {
@@ -1509,15 +1512,13 @@ pub async fn fetch_subscription_nodes(source: &str) -> Result<Vec<SubscriptionNo
     return Err("请输入订阅链接或节点分享内容".to_string());
   }
   if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+    // SSRF/证书降级防护：仅 https 公网；失败直接报错，不降级不验证书、不走 curl -k。
+    let validated = validate_subscription_url(trimmed)?;
+    let url = validated.as_str().to_string();
     return tokio::time::timeout(Duration::from_secs(45), async {
       let mut first_err: Option<String> = None;
       for ua in SUBSCRIPTION_USER_AGENTS {
-        match tokio::time::timeout(
-          Duration::from_secs(5),
-          race_subscription_fetch(trimmed, false, ua),
-        )
-        .await
-        {
+        match tokio::time::timeout(Duration::from_secs(5), race_subscription_fetch(&url, ua)).await {
           Ok(Ok(nodes)) => return Ok(nodes),
           Ok(Err(err)) => {
             if first_err.is_none() {
@@ -1528,33 +1529,6 @@ pub async fn fetch_subscription_nodes(source: &str) -> Result<Vec<SubscriptionNo
             if first_err.is_none() {
               first_err = Some("拉取订阅超时".to_string());
             }
-          }
-        }
-      }
-      let fallback_uas = [
-        "clash.meta/1.19.15",
-        "Shadowrocket/2650 CFNetwork/3826.500.131 Darwin/24.5.0",
-      ];
-      for ua in fallback_uas {
-        if let Ok(Ok(nodes)) = tokio::time::timeout(
-          Duration::from_secs(5),
-          race_subscription_fetch(trimmed, true, ua),
-        )
-        .await
-        {
-          return Ok(nodes);
-        }
-      }
-      #[cfg(desktop)]
-      {
-        for ua in fallback_uas {
-          if let Ok(Ok(nodes)) = tokio::time::timeout(
-            Duration::from_secs(6),
-            fetch_via_system_curl(trimmed, ua),
-          )
-          .await
-          {
-            return Ok(nodes);
           }
         }
       }
@@ -1986,6 +1960,7 @@ pub fn build_singbox_config_full(
       "tag": in_tag,
       "listen": "127.0.0.1",
       "listen_port": port,
+      "users": local_inbound_users(),
     }));
     let mut ob = match node.outbound.clone() {
       Value::Object(map) => map,
@@ -2029,6 +2004,7 @@ pub fn build_singbox_config_full(
         "tag": "in_relay",
         "listen": "127.0.0.1",
         "listen_port": rp,
+        "users": local_inbound_users(),
       }));
       rules.push(json!({
         "inbound": ["in_relay"],
@@ -2050,6 +2026,7 @@ pub fn build_singbox_config_full(
           "tag": in_tag,
           "listen": "127.0.0.1",
           "listen_port": port,
+          "users": local_inbound_users(),
         }));
         outbounds.push(ob_val);
         rules.push(json!({
@@ -2077,13 +2054,24 @@ pub fn build_singbox_config_full(
     }
   }
 
+  // Local inbounds must not reach loopback/private targets (SSRF guard);
+  // evaluated before per-inbound outbound rules.
+  let mut all_rules = vec![json!({
+    "ip_cidr": [
+      "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+      "169.254.0.0/16", "100.64.0.0/10", "0.0.0.0/8",
+      "::1/128", "fc00::/7", "fe80::/10"
+    ],
+    "action": "reject",
+  })];
+  all_rules.extend(rules);
   let mut root = json!({
     "log": { "level": "error" },
     "inbounds": inbounds,
     "outbounds": outbounds,
     "route": {
       "default_domain_resolver": default_resolver,
-      "rules": rules,
+      "rules": all_rules,
       "final": "direct",
     }
   });
@@ -2157,6 +2145,7 @@ pub fn build_singbox_test_config(
     "experimental": {
       "clash_api": {
         "external_controller": format!("127.0.0.1:{clash_api_port}"),
+        "secret": local_inbound_credentials().1,
       }
     }
   });
@@ -3063,7 +3052,7 @@ mod desktop_runtime {
       let cfg_path = rt_dir.join(format!("sing-box-runtime-{seq}.json"));
       let cfg_bytes =
         serde_json::to_vec_pretty(&cfg_json).map_err(|e| format!("序列化 sing-box 配置失败: {e}"))?;
-      std::fs::write(&cfg_path, cfg_bytes)
+      write_singbox_config_file(&cfg_path, &cfg_bytes)
         .map_err(|e| format!("写入 sing-box 配置失败: {e}"))?;
 
       let mut child = match spawn_singbox_process(&bin, &cfg_path) {
@@ -3095,7 +3084,7 @@ mod desktop_runtime {
 
     let mut next_map: HashMap<String, Vec<PoolLocalNode>> = HashMap::new();
     for ((pid, node, _), port) in active_items.iter().zip(pool_ports.iter()) {
-      if let Ok(u) = Url::parse(&format!("http://127.0.0.1:{port}")) {
+      if let Ok(u) = Url::parse(&local_proxy_url(port)) {
         next_map.entry(pid.clone()).or_default().push(PoolLocalNode {
           node_id: node.id.clone(),
           name: node.name.clone(),
@@ -3104,10 +3093,10 @@ mod desktop_runtime {
       }
     }
 
-    let next_relay_url = relay_port.and_then(|p| Url::parse(&format!("http://127.0.0.1:{p}")).ok());
+    let next_relay_url = relay_port.and_then(|p| Url::parse(&local_proxy_url(p)).ok());
     let mut next_chained_map: HashMap<String, Url> = HashMap::new();
     for (spec, port) in chained_specs.iter().zip(chain_ports.iter()) {
-      if let Ok(u) = Url::parse(&format!("http://127.0.0.1:{port}")) {
+      if let Ok(u) = Url::parse(&local_proxy_url(port)) {
         next_chained_map.insert(spec.account_uuid.clone(), u);
       }
     }
@@ -3190,7 +3179,7 @@ mod desktop_runtime {
     let cfg_path = runtime_dir(app)?.join(format!("sing-box-chain-test-{seq}.json"));
     let cfg_bytes =
       serde_json::to_vec_pretty(&cfg_json).map_err(|e| format!("序列化链式测速配置失败: {e}"))?;
-    std::fs::write(&cfg_path, cfg_bytes)
+    write_singbox_config_file(&cfg_path, &cfg_bytes)
       .map_err(|e| format!("写入链式测速配置失败: {e}"))?;
 
     let mut child = match spawn_singbox_process(&bin, &cfg_path) {
@@ -3208,7 +3197,7 @@ mod desktop_runtime {
     }
     let drainer = spawn_stderr_drainer(&mut child, false);
 
-    let local_proxy = format!("http://127.0.0.1:{port}");
+    let local_proxy = local_proxy_url(port);
     let mut result = crate::platform::test_account_proxy(entry_url, &local_proxy).await?;
     let exit_info = if result.ok {
       crate::platform::probe_proxy_exit_ip(&local_proxy).await
@@ -3282,7 +3271,7 @@ mod desktop_runtime {
     let cfg_path = rt_dir.join(format!("sing-box-node-test-{seq}.json"));
     let cfg_bytes =
       serde_json::to_vec_pretty(&cfg_json).map_err(|e| format!("序列化节点测速配置失败: {e}"))?;
-    std::fs::write(&cfg_path, cfg_bytes)
+    write_singbox_config_file(&cfg_path, &cfg_bytes)
       .map_err(|e| format!("写入节点测速配置失败: {e}"))?;
 
     let mut child = match spawn_singbox_process(&bin, &cfg_path) {
@@ -3300,7 +3289,7 @@ mod desktop_runtime {
     }
     let drainer = spawn_stderr_drainer(&mut child, false);
 
-    let local_proxy = format!("http://127.0.0.1:{port}");
+    let local_proxy = local_proxy_url(port);
     let mut result = crate::platform::test_account_proxy(entry_url, &local_proxy).await?;
     let exit_info = if result.ok {
       crate::platform::probe_proxy_exit_ip(&local_proxy).await
@@ -3380,7 +3369,7 @@ mod desktop_runtime {
     let cfg_path = rt_dir.join(format!("sing-box-test-{seq}.json"));
     let cfg_bytes =
       serde_json::to_vec_pretty(&cfg_json).map_err(|e| format!("序列化测速配置失败: {e}"))?;
-    std::fs::write(&cfg_path, cfg_bytes)
+    write_singbox_config_file(&cfg_path, &cfg_bytes)
       .map_err(|e| format!("写入测速配置失败: {e}"))?;
 
     let mut child = match spawn_singbox_process(bin, &cfg_path) {
@@ -3426,7 +3415,7 @@ mod desktop_runtime {
           let api_url = format!(
             "http://127.0.0.1:{clash_api_port}/proxies/out_{idx}/delay?url={probe_encoded}&timeout=6000"
           );
-          match cli.get(&api_url).send().await {
+          match cli.get(&api_url).bearer_auth(&local_inbound_credentials().1).send().await {
             Ok(resp) => {
               let status = resp.status();
               let body: Value = resp.json().await.unwrap_or(Value::Null);
@@ -3540,7 +3529,7 @@ mod desktop_runtime {
       let cfg_path = rt_dir.join(format!("sing-box-target-test-{seq}.json"));
       let cfg_bytes =
         serde_json::to_vec_pretty(&cfg_json).map_err(|e| format!("序列化目标站测速配置失败: {e}"))?;
-      std::fs::write(&cfg_path, cfg_bytes)
+      write_singbox_config_file(&cfg_path, &cfg_bytes)
         .map_err(|e| format!("写入目标站测速配置失败: {e}"))?;
 
       let mut child = match spawn_singbox_process(bin, &cfg_path) {
@@ -3568,7 +3557,7 @@ mod desktop_runtime {
         let suffix = bypass_tag.to_string();
         tasks.push(tokio::spawn(async move {
           let _permit = permit_sem.acquire_owned().await;
-          let local_proxy = format!("http://127.0.0.1:{port}");
+          let local_proxy = local_proxy_url(port);
           let outcome = crate::platform::test_proxy_node_for_target(&local_proxy, Some(&url_owned))
             .await
             .and_then(|res| {
@@ -3829,7 +3818,9 @@ proxies:
     );
     assert_eq!(cfg["inbounds"].as_array().unwrap().len(), 7);
     assert_eq!(cfg["outbounds"].as_array().unwrap().len(), 8);
-    assert_eq!(cfg["route"]["rules"].as_array().unwrap().len(), 7);
+    assert_eq!(cfg["route"]["rules"].as_array().unwrap().len(), 8);
+    assert_eq!(cfg["route"]["rules"][0]["action"], json!("reject"));
+    assert!(cfg["inbounds"][0]["users"][0]["password"].as_str().unwrap().len() >= 32);
 
     if let Ok(bin) = desktop_runtime::resolve_singbox_binary() {
       let tmp = std::env::temp_dir().join(format!("singbox-test-{}.json", uuid::Uuid::new_v4()));
@@ -3961,6 +3952,7 @@ default            192.168.1.1        UGScIg                en0
       cfg["experimental"]["clash_api"]["external_controller"],
       json!("127.0.0.1:19879")
     );
+    assert!(cfg["experimental"]["clash_api"]["secret"].as_str().unwrap().len() >= 32);
     if let Ok(bin) = desktop_runtime::resolve_singbox_binary() {
       let tmp = std::env::temp_dir().join(format!("singbox-bypass-{}.json", uuid::Uuid::new_v4()));
       std::fs::write(&tmp, serde_json::to_vec_pretty(&cfg).unwrap()).unwrap();
@@ -4140,4 +4132,16 @@ default            192.168.1.1        UGScIg                en0
     assert!(picked.iter().any(|n| n.id == "node_45"));
     assert_eq!(picked[0].id, "node_45");
   }
+  #[test]
+  fn subscription_url_guards() {
+    assert!(validate_subscription_url("https://example.com/sub?token=x").is_ok());
+    assert!(validate_subscription_url("http://example.com/sub").is_err());
+    assert!(validate_subscription_url("https://127.0.0.1/sub").is_err());
+    assert!(validate_subscription_url("https://10.0.0.1/sub").is_err());
+    assert!(validate_subscription_url("https://169.254.169.254/latest/meta-data").is_err());
+    assert!(validate_subscription_url("https://[::1]/sub").is_err());
+    assert!(validate_subscription_url("https://localhost/sub").is_err());
+    assert!(validate_subscription_url("https://user:pass@example.com/sub").is_err());
+  }
+
 }

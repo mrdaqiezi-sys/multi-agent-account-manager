@@ -58,6 +58,7 @@ tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots", "
 arboard = { version = "3.6.1", default-features = false, features = ["image-data"] }
 
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+tauri-plugin-biometric = "2"
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 
 [target.'cfg(target_os = "android")'.dependencies]

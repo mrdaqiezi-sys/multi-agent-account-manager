@@ -110,6 +110,7 @@ jobs:
       - env:
           DIEHAO_SERVER_URL: ${{ secrets.DIEHAO_SERVER_URL }}
           DIEHAO_PRO_PUBLIC_KEY_B64: ${{ secrets.DIEHAO_PRO_PUBLIC_KEY_B64 }}
+          DIEHAO_UPDATE_PUBLIC_KEY_B64: ${{ secrets.DIEHAO_UPDATE_PUBLIC_KEY_B64 }}
           MAAM_RELAY_URL: ${{ secrets.MAAM_RELAY_URL }}
         run: npm run tauri -- build ${{ matrix.build }} --config ${{ steps.pro_overlay.outputs.enabled == 'true' && 'src-tauri/tauri.desktop.pro.conf.json' || 'src-tauri/tauri.desktop.conf.json' }} --ci
       - name: Pack macOS DMG and update archive
@@ -286,6 +287,7 @@ jobs:
         env:
           DIEHAO_SERVER_URL: ${{ secrets.DIEHAO_SERVER_URL }}
           DIEHAO_PRO_PUBLIC_KEY_B64: ${{ secrets.DIEHAO_PRO_PUBLIC_KEY_B64 }}
+          DIEHAO_UPDATE_PUBLIC_KEY_B64: ${{ secrets.DIEHAO_UPDATE_PUBLIC_KEY_B64 }}
           MAAM_RELAY_URL: ${{ secrets.MAAM_RELAY_URL }}
         run: |
           ok=0
@@ -308,6 +310,7 @@ jobs:
         env:
           DIEHAO_SERVER_URL: ${{ secrets.DIEHAO_SERVER_URL }}
           DIEHAO_PRO_PUBLIC_KEY_B64: ${{ secrets.DIEHAO_PRO_PUBLIC_KEY_B64 }}
+          DIEHAO_UPDATE_PUBLIC_KEY_B64: ${{ secrets.DIEHAO_UPDATE_PUBLIC_KEY_B64 }}
           MAAM_RELAY_URL: ${{ secrets.MAAM_RELAY_URL }}
         run: |
           ok=0
@@ -459,6 +462,7 @@ jobs:
         env:
           DIEHAO_SERVER_URL: ${{ secrets.DIEHAO_SERVER_URL }}
           DIEHAO_PRO_PUBLIC_KEY_B64: ${{ secrets.DIEHAO_PRO_PUBLIC_KEY_B64 }}
+          DIEHAO_UPDATE_PUBLIC_KEY_B64: ${{ secrets.DIEHAO_UPDATE_PUBLIC_KEY_B64 }}
           MAAM_RELAY_URL: ${{ secrets.MAAM_RELAY_URL }}
         run: bash scripts/build-ios-ipa.sh
       - uses: actions/upload-artifact@v7
@@ -602,6 +606,22 @@ jobs:
               }
             }' > "$pub_dir/latest.json"
 
+          # 清单逐平台 Ed25519 签名（私钥仅 CI secret；缺失则发布失败，客户端无签名拒绝安装）
+          DIEHAO_UPDATE_SIGNING_KEY_B64="${{ secrets.DIEHAO_UPDATE_SIGNING_KEY_B64 }}" python3 - "$pub_dir/latest.json" <<'PYEOF'
+          import base64, json, os, sys
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+          raw = os.environ.get("DIEHAO_UPDATE_SIGNING_KEY_B64", "").strip()
+          if not raw:
+              sys.exit("missing DIEHAO_UPDATE_SIGNING_KEY_B64 secret")
+          seed = base64.b64decode(raw + "=" * (-len(raw) % 4))
+          key = Ed25519PrivateKey.from_private_bytes(seed[:32])
+          path = sys.argv[1]
+          doc = json.load(open(path))
+          for platform, asset in doc["platforms"].items():
+              msg = f"maam-update-v1|{doc['version']}|{platform}|{asset['url']}|{asset['sha256'].lower()}|{asset['size']}|{asset['filename']}"
+              asset["signature"] = base64.b64encode(key.sign(msg.encode())).decode()
+          json.dump(doc, open(path, "w"), ensure_ascii=False, indent=2)
+          PYEOF
           echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
           printf '%s\n' "$notes" > "$pub_dir/release-notes.txt"
       - name: Create or update GitHub Release

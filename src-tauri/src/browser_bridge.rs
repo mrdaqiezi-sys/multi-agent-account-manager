@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -521,6 +521,9 @@ pub fn assess_action_risk(action: &BrowserAction, snapshot: &PageSnapshot) -> Ri
           };
         }
         if *press_enter {
+          return RiskAssessment { requires_approval: true, action_label: label,
+            reason: Some("输入并回车可能触发提交，需人工确认。".to_string()) };
+          #[allow(unreachable_code)]
           let combined = format!("{} {} {} {}", el.text, el.aria_label, el.placeholder, el.r#type).to_ascii_lowercase();
           if combined.contains("submit") || combined.contains("pay") || combined.contains("delete") || combined.contains("提交") || combined.contains("确认") {
             return RiskAssessment {
@@ -538,7 +541,7 @@ pub fn assess_action_risk(action: &BrowserAction, snapshot: &PageSnapshot) -> Ri
       }
     }
     BrowserAction::Select { element_id, value } => RiskAssessment {
-      requires_approval: false,
+      requires_approval: true,
       action_label: format!("选择 [{element_id}] = {value}"),
       reason: None,
     },
@@ -593,7 +596,7 @@ pub fn assess_action_risk(action: &BrowserAction, snapshot: &PageSnapshot) -> Ri
       reason: None,
     },
     BrowserAction::PressKey { key, modifiers } => RiskAssessment {
-      requires_approval: false,
+      requires_approval: !modifiers.is_empty() || matches!(key.to_ascii_lowercase().as_str(), "enter"|"return"|"space"|"delete"|"backspace"),
       action_label: if modifiers.is_empty() {
         format!("按键 {key}")
       } else {
@@ -1650,16 +1653,8 @@ impl BrowserBridgeRuntime {
             }
           }
         }
-        ClientIncomingMsg::ApprovalDecision {
-          task_id,
-          approval_id,
-          approved,
-        } => {
-          if let Ok(mut map) = session.approval_waiters.lock() {
-            if let Some(tx) = map.remove(&(task_id, approval_id)) {
-              let _ = tx.send(approved);
-            }
-          }
+        ClientIncomingMsg::ApprovalDecision { .. } => {
+          // 已忽略：扩展 WS 客户端不得自批准，审批只认管理器原生 UI 决议
         }
         ClientIncomingMsg::ResumeUserStep { task_id, note } => {
           if let Ok(mut map) = session.user_step_waiters.lock() {
@@ -2508,32 +2503,20 @@ async fn run_universal_react_loop(
       } else {
         title.trim()
       };
-      let approval_id = Uuid::new_v4().hyphenated().to_string();
-      let ap_key = (task_id.clone(), approval_id.clone());
-      let (ap_tx, ap_rx) = oneshot::channel::<bool>();
-      if let Ok(mut map) = session.approval_waiters.lock() {
-        map.insert(ap_key.clone(), ap_tx);
-      }
+      let (native_req, native_rx) = crate::desktop_tools::register_native_approval(
+        &format!("browser:{}:{}", task_id, format!("写入笔记本「{label}」")), "browser-bridge", &task_id,
+        format!("浏览器桥操作需确认：{}", format!("写入笔记本「{label}」")));
+      let native_id = native_req.approval_id.clone();
+      let _ = app.emit_to("manager", "native-desktop-approval", &native_req);
       session.send_json(json!({
         "type": "approval_request",
         "taskId": task_id,
-        "approval": {
-          "approvalId": approval_id,
-          "actionLabel": format!("写入笔记本「{label}」"),
-          "reason": "根据网页内容写入本地笔记本需人工确认，以防间接提示词注入。",
-        }
+        "approval": { "approvalId": native_id, "actionLabel": format!("写入笔记本「{label}」"), "reason": "请在桌面管理器中确认，扩展端无法自批准" }
       }));
       let approved = tokio::select! {
-        _ = &mut cancel_rx => {
-          if let Ok(mut map) = session.approval_waiters.lock() {
-            map.remove(&ap_key);
-          }
-          false
-        }
-        res = tokio::time::timeout(Duration::from_secs(180), ap_rx) => {
-          if let Ok(mut map) = session.approval_waiters.lock() {
-            map.remove(&ap_key);
-          }
+        _ = &mut cancel_rx => { crate::desktop_tools::cancel_native_approval(&native_id); false }
+        res = tokio::time::timeout(Duration::from_secs(180), native_rx) => {
+          if res.is_err() { crate::desktop_tools::cancel_native_approval(&native_id); }
           res.ok().and_then(|r| r.ok()).unwrap_or(false)
         }
       };
@@ -2638,33 +2621,20 @@ async fn run_universal_react_loop(
     let risk = assess_action_risk(&action, &current_snapshot);
     let force_note_approval = matches!(action, BrowserAction::SaveNote { .. });
     if (cfg.require_approval_for_sensitive || force_note_approval) && risk.requires_approval {
-      let approval_id = Uuid::new_v4().hyphenated().to_string();
-      let ap_key = (task_id.clone(), approval_id.clone());
-      let (ap_tx, ap_rx) = oneshot::channel::<bool>();
-      if let Ok(mut map) = session.approval_waiters.lock() {
-        map.insert(ap_key.clone(), ap_tx);
-      }
+      let (native_req, native_rx) = crate::desktop_tools::register_native_approval(
+        &format!("browser:{}:{}", task_id, risk.action_label), "browser-bridge", &task_id,
+        format!("浏览器桥操作需确认：{}", risk.action_label));
+      let native_id = native_req.approval_id.clone();
+      let _ = app.emit_to("manager", "native-desktop-approval", &native_req);
       session.send_json(json!({
         "type": "approval_request",
         "taskId": task_id,
-        "approval": {
-          "approvalId": approval_id,
-          "actionLabel": risk.action_label,
-          "reason": risk.reason.as_deref().unwrap_or("高危操作需人工确认"),
-        }
+        "approval": { "approvalId": native_id, "actionLabel": risk.action_label, "reason": "请在桌面管理器中确认，扩展端无法自批准" }
       }));
-
       let approved = tokio::select! {
-        _ = &mut cancel_rx => {
-          if let Ok(mut map) = session.approval_waiters.lock() {
-            map.remove(&ap_key);
-          }
-          false
-        }
-        res = tokio::time::timeout(Duration::from_secs(180), ap_rx) => {
-          if let Ok(mut map) = session.approval_waiters.lock() {
-            map.remove(&ap_key);
-          }
+        _ = &mut cancel_rx => { crate::desktop_tools::cancel_native_approval(&native_id); false }
+        res = tokio::time::timeout(Duration::from_secs(180), native_rx) => {
+          if res.is_err() { crate::desktop_tools::cancel_native_approval(&native_id); }
           res.ok().and_then(|r| r.ok()).unwrap_or(false)
         }
       };

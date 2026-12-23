@@ -590,6 +590,20 @@ async fn resolve_direct_approval(
     .await
 }
 
+/// 原生桌面审批决议：仅 manager webview 可调用，校验一次性 nonce+payload 哈希。
+#[tauri::command]
+fn resolve_native_desktop_approval(
+  webview: tauri::Webview,
+  approval_id: String,
+  payload_hash: String,
+  approved: bool,
+) -> Result<bool, String> {
+  if webview.label() != "manager" {
+    return Err("仅账号管理页可以处理桌面控制授权".to_string());
+  }
+  Ok(crate::desktop_tools::resolve_native_approval(&approval_id, &payload_hash, approved))
+}
+
 #[tauri::command]
 async fn clear_direct_chat(
   app: AppHandle,
@@ -2386,12 +2400,13 @@ async fn import_cloud_sync_config_uri(
   webview: tauri::Webview,
   config_uri: String,
   pull_now: Option<bool>,
+  one_time_code: Option<String>,
 ) -> Result<ManagerSnapshot, String> {
   if webview.label() != "manager" {
     return Err("仅账号管理页可以导入云同步配置码".to_string());
   }
   mgr
-    .import_cloud_sync_config_uri(&app, config_uri, pull_now.unwrap_or(true))
+    .import_cloud_sync_config_uri(&app, config_uri, pull_now.unwrap_or(true), one_time_code)
     .await
 }
 
@@ -3857,7 +3872,9 @@ pub fn run() {
     .plugin(tauri_plugin_dialog::init());
 
   #[cfg(mobile)]
-  let builder = builder.plugin(platform::mobile::init());
+  let builder = builder
+    .plugin(tauri_plugin_biometric::init())
+    .plugin(platform::mobile::init());
 
   let builder = extensions::register_plugins(builder);
 
@@ -4368,6 +4385,7 @@ pub fn run() {
       batch_set_lightweight_chat,
       send_direct_message,
       resolve_direct_approval,
+      resolve_native_desktop_approval,
       clear_direct_chat,
       cancel_direct_message,
       retry_direct_message,

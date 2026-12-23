@@ -16,6 +16,15 @@ const RAW_SERVER_URL: &str = match option_env!("DIEHAO_SERVER_URL") {
   Some(v) => v,
   None => "",
 };
+/// 内置更新清单验签公钥（Ed25519, base64）。发布构建时注入
+/// DIEHAO_UPDATE_PUBLIC_KEY_B64；未注入则拒绝安装（fail-closed），
+/// 私钥只保存在发布 CI secret，绝不进仓库/聊天。
+const UPDATE_PUBLIC_KEY_B64: &str = match option_env!("DIEHAO_UPDATE_PUBLIC_KEY_B64") {
+  Some(v) => v,
+  None => "",
+};
+const UPDATE_SIGN_PREFIX: &str = "maam-update-v1";
+const RELEASE_REPO_PATH: &str = "/ldjx7/multi-agent-account-manager/releases/download/";
 
 fn is_allowed_http_loopback(url: &Url) -> bool {
   url.scheme() == "http"
@@ -89,6 +98,7 @@ pub struct UpdateCheckResult {
   pub sha256: Option<String>,
   pub filename: Option<String>,
   pub size: Option<u64>,
+  pub signature: Option<String>,
   pub release_page_url: String,
 }
 
@@ -99,6 +109,10 @@ pub struct InstallUpdateRequest {
   pub download_url: String,
   pub sha256: Option<String>,
   pub filename: Option<String>,
+  #[serde(default)]
+  pub size: Option<u64>,
+  #[serde(default)]
+  pub signature: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -140,6 +154,8 @@ struct LatestPlatformAsset {
   filename: Option<String>,
   #[serde(default)]
   size: Option<u64>,
+  #[serde(default)]
+  signature: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -202,12 +218,16 @@ fn is_newer_version(current: &str, latest: &str) -> bool {
   c.is_prerelease && !l.is_prerelease
 }
 
-fn is_allowed_github_host(host: &str) -> bool {
-  let lower = host.to_ascii_lowercase();
-  lower == "github.com"
-    || lower.ends_with(".github.com")
-    || lower == "githubusercontent.com"
-    || lower.ends_with(".githubusercontent.com")
+/// 精确白名单：本仓库 release 下载路径 + GitHub 重定向资产域名。
+fn is_allowed_update_url(url: &Url) -> bool {
+  let Some(host) = url.host_str().map(|h| h.to_ascii_lowercase()) else {
+    return false;
+  };
+  match host.as_str() {
+    "github.com" => url.path().starts_with(RELEASE_REPO_PATH),
+    "objects.githubusercontent.com" | "release-assets.githubusercontent.com" => true,
+    _ => is_allowed_server_host(&host),
+  }
 }
 
 fn validate_download_url(raw: &str) -> Result<Url, String> {
@@ -215,8 +235,11 @@ fn validate_download_url(raw: &str) -> Result<Url, String> {
   if parsed.scheme() != "https" && !is_allowed_http_loopback(&parsed) {
     return Err("仅允许通过 HTTPS 下载更新包".to_string());
   }
-  let host = parsed.host_str().ok_or_else(|| "更新地址缺少主机名".to_string())?;
-  if !is_allowed_github_host(host) && !is_allowed_server_host(host) {
+  if !parsed.username().is_empty() || parsed.password().is_some() {
+    return Err("更新地址不得包含账号密码".to_string());
+  }
+  if !is_allowed_update_url(&parsed) {
+    let host = parsed.host_str().unwrap_or("");
     return Err(format!("不支持的更新源主机: {host}"));
   }
   Ok(parsed)
@@ -321,12 +344,80 @@ fn extract_sha256_digest(raw: Option<&str>) -> Option<String> {
   }
 }
 
+fn update_sign_message(
+  version: &str,
+  platform: &str,
+  url: &str,
+  sha256: &str,
+  size: u64,
+  filename: &str,
+) -> String {
+  format!(
+    "{UPDATE_SIGN_PREFIX}|{}|{platform}|{url}|{}|{size}|{filename}",
+    clean_version(version),
+    sha256.to_ascii_lowercase()
+  )
+}
+
+/// 验签清单资产：无公钥/无签名/SHA 或 size 缺失一律拒绝。
+fn verify_update_signature(
+  version: &str,
+  platform: &str,
+  url: &str,
+  sha256: Option<&str>,
+  size: Option<u64>,
+  filename: &str,
+  signature_b64: Option<&str>,
+) -> Result<String, String> {
+  use base64::Engine as _;
+  use ed25519_dalek::{Signature, VerifyingKey};
+  let sha = extract_sha256_digest(sha256)
+    .ok_or_else(|| "更新清单缺少有效 SHA-256，拒绝安装".to_string())?;
+  let size = size.filter(|n| *n > 0)
+    .ok_or_else(|| "更新清单缺少文件大小，拒绝安装".to_string())?;
+  let key_b64 = UPDATE_PUBLIC_KEY_B64.trim();
+  if key_b64.is_empty() {
+    return Err("未配置更新验签公钥，拒绝安装".to_string());
+  }
+  let key_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+    .decode(key_b64)
+    .or_else(|_| base64::engine::general_purpose::STANDARD.decode(key_b64))
+    .map_err(|_| "更新验签公钥编码无效".to_string())?;
+  let key_arr: [u8; 32] = key_bytes.try_into().map_err(|_| "更新验签公钥长度无效".to_string())?;
+  let vk = VerifyingKey::from_bytes(&key_arr).map_err(|_| "更新验签公钥格式无效".to_string())?;
+  let sig_b64 = signature_b64.map(str::trim).filter(|v| !v.is_empty())
+    .ok_or_else(|| "更新清单缺少签名，拒绝安装".to_string())?;
+  let sig_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+    .decode(sig_b64)
+    .or_else(|_| base64::engine::general_purpose::STANDARD.decode(sig_b64))
+    .map_err(|_| "更新签名编码无效".to_string())?;
+  let sig_arr: [u8; 64] = sig_bytes.try_into().map_err(|_| "更新签名长度无效".to_string())?;
+  let msg = update_sign_message(version, platform, url, &sha, size, filename);
+  vk.verify_strict(msg.as_bytes(), &Signature::from_bytes(&sig_arr))
+    .map_err(|_| "更新清单签名校验失败，拒绝安装".to_string())?;
+  Ok(sha)
+}
+
 fn build_http_client(user_agent: &str, timeout_secs: u64) -> Result<reqwest::Client, String> {
   crate::platform::new_reqwest_client_builder()
     .user_agent(user_agent)
     .connect_timeout(std::time::Duration::from_secs(15))
     .timeout(std::time::Duration::from_secs(timeout_secs))
-    .redirect(reqwest::redirect::Policy::limited(10))
+    .redirect(reqwest::redirect::Policy::custom(|attempt| {
+      // 逐跳复验：仅 https 且命中精确白名单（清单/API 允许 github 官方域名）
+      let u = attempt.url().clone();
+      let host = u.host_str().unwrap_or("").to_ascii_lowercase();
+      let ok = u.scheme() == "https"
+        && (is_allowed_update_url(&u)
+          || matches!(host.as_str(), "api.github.com" | "raw.githubusercontent.com"));
+      if attempt.previous().len() >= 10 {
+        attempt.error("更新请求重定向次数过多")
+      } else if ok {
+        attempt.follow()
+      } else {
+        attempt.error("更新请求重定向到未授权地址")
+      }
+    }))
     .build()
     .map_err(|e| format!("创建网络客户端失败: {e}"))
 }
@@ -389,6 +480,7 @@ fn manifest_to_update_result(
     sha256: asset.and_then(|a| extract_sha256_digest(a.sha256.as_deref())),
     filename: asset.and_then(|a| a.filename.clone()),
     size: asset.and_then(|a| a.size),
+    signature: asset.and_then(|a| a.signature.clone()),
     release_page_url: manifest
       .release_page_url
       .unwrap_or_else(|| RELEASES_PAGE_URL.to_string()),
@@ -445,6 +537,7 @@ pub async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResult, Str
       sha256: None,
       filename: None,
       size: None,
+      signature: None,
       release_page_url: RELEASES_PAGE_URL.to_string(),
     });
   }
@@ -473,6 +566,7 @@ pub async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResult, Str
     sha256: asset.and_then(|a| extract_sha256_digest(a.digest.as_deref())),
     filename: asset.map(|a| a.name.clone()),
     size: asset.map(|a| a.size),
+    signature: None,
     release_page_url: release
       .html_url
       .unwrap_or_else(|| RELEASES_PAGE_URL.to_string()),
@@ -504,7 +598,7 @@ fn emit_progress(
 async fn download_to_updates_cache(
   app: &AppHandle,
   url: &str,
-  expected_sha256: Option<&str>,
+  expected_sha256: &str,
   filename: &str,
   user_agent: &str,
 ) -> Result<(std::path::PathBuf, u64), String> {
@@ -520,12 +614,12 @@ async fn download_to_updates_cache(
   std::fs::create_dir_all(&updates_dir).map_err(|e| format!("创建更新目录失败: {e}"))?;
 
   let dest_path = updates_dir.join(filename);
-  let expected_hex = extract_sha256_digest(expected_sha256);
-
-  if let Some(ref want) = expected_hex {
+  let want = extract_sha256_digest(Some(expected_sha256))
+    .ok_or_else(|| "更新包缺少有效 SHA-256，拒绝下载".to_string())?;
+  {
     if dest_path.is_file() {
       if let Ok(actual) = compute_file_sha256_hex(&dest_path) {
-        if actual == *want {
+        if actual == want {
           let len = std::fs::metadata(&dest_path).map(|m| m.len()).unwrap_or(0);
           return Ok((dest_path, len));
         }
@@ -545,8 +639,8 @@ async fn download_to_updates_cache(
     .await
     .map_err(|e| format!("下载更新包失败: {e}"))?;
 
-  if resp.url().scheme() != "https" {
-    return Err("下载响应重定向到了非 HTTPS 地址".to_string());
+  if resp.url().scheme() != "https" || !is_allowed_update_url(resp.url()) {
+    return Err("下载响应重定向到了未授权地址".to_string());
   }
   if !resp.status().is_success() {
     return Err(format!("下载更新包失败（HTTP {}）", resp.status().as_u16()));
@@ -596,11 +690,9 @@ async fn download_to_updates_cache(
   );
 
   let actual_hex = format!("{:x}", hasher.finalize());
-  if let Some(want) = expected_hex {
-    if actual_hex != want {
-      let _ = std::fs::remove_file(&part_path);
-      return Err("更新包 SHA-256 校验失败，请重试".to_string());
-    }
+  if actual_hex != want {
+    let _ = std::fs::remove_file(&part_path);
+    return Err("更新包 SHA-256 校验失败，请重试".to_string());
   }
 
   if dest_path.exists() {
@@ -679,6 +771,31 @@ fn has_write_permission(dir: &std::path::Path) -> bool {
   }
 }
 
+/// 解压前校验 tar 条目：拒绝绝对路径、.. 穿越、symlink/hardlink。
+#[cfg(target_os = "macos")]
+fn validate_tar_entries(archive: &std::path::Path) -> Result<(), String> {
+  let out = std::process::Command::new("/usr/bin/tar")
+    .arg("-tzvf")
+    .arg(archive)
+    .output()
+    .map_err(|e| format!("校验更新压缩包失败: {e}"))?;
+  if !out.status.success() {
+    return Err("更新压缩包条目读取失败".to_string());
+  }
+  for line in String::from_utf8_lossy(&out.stdout).lines() {
+    let kind = line.chars().next().unwrap_or('-');
+    if matches!(kind, 'l' | 'h') {
+      return Err("更新压缩包包含链接条目，拒绝解压".to_string());
+    }
+    // tar -tv 最后一列为路径（链接含 " -> "，已在上拒绝）
+    let path = line.rsplit(char::is_whitespace).next().unwrap_or("");
+    if path.starts_with('/') || path.split('/').any(|seg| seg == "..") {
+      return Err("更新压缩包包含路径穿越条目，拒绝解压".to_string());
+    }
+  }
+  Ok(())
+}
+
 #[cfg(target_os = "macos")]
 async fn install_macos_update(
   app: &AppHandle,
@@ -731,6 +848,7 @@ async fn install_macos_update(
     std::fs::create_dir_all(&extract_dir_for_task)
       .map_err(|e| format!("创建解压目录失败: {e}"))?;
 
+    validate_tar_entries(&archive_path)?;
     let status = std::process::Command::new("/usr/bin/tar")
       .arg("-xzf")
       .arg(&archive_path)
@@ -762,10 +880,7 @@ async fn install_macos_update(
     }
 
     let app_bundle = found_app.ok_or_else(|| "更新包中未找到 .app 应用目录".to_string())?;
-    let _ = std::process::Command::new("/usr/bin/xattr")
-      .args(["-dr", "com.apple.quarantine"])
-      .arg(&app_bundle)
-      .status();
+    // 不去 quarantine：保留系统隔离标记，由 Gatekeeper 校验签名/公证。
     Ok(app_bundle)
   })
   .await
@@ -810,7 +925,6 @@ if [ -e "$dst_app" ]; then
 fi
 if mv "$src_app" "$dst_app"; then
   rm -rf "$backup" "$extract_dir" 2>/dev/null || true
-  /usr/bin/xattr -dr com.apple.quarantine "$dst_app" 2>/dev/null || true
   /usr/bin/open -n "$dst_app"
 else
   if [ -e "$backup" ] && [ ! -e "$dst_app" ]; then
@@ -897,15 +1011,32 @@ pub async fn download_and_install_update(
   req: InstallUpdateRequest,
 ) -> Result<InstallUpdateOutcome, String> {
   let validated_url = validate_download_url(&req.download_url)?;
-  let _guard = UpdateLockGuard::try_acquire()?;
   let current_version = app.package_info().version.to_string();
+  if !is_newer_version(&current_version, &req.version) {
+    return Err("目标版本不高于当前版本，拒绝降级/重装".to_string());
+  }
+  let platform_key = crate::platform::current_platform_name();
+  let signed_filename = sanitize_filename(
+    req.filename.as_deref(),
+    &default_filename_for_platform(&req.version, validated_url.as_str()),
+  );
+  // SHA 必须来自签名清单：前端传入值仅作为清单字段参与验签，篡改即验签失败。
+  let verified_sha256 = verify_update_signature(
+    &req.version,
+    platform_key,
+    validated_url.as_str(),
+    req.sha256.as_deref(),
+    req.size,
+    &signed_filename,
+    req.signature.as_deref(),
+  )?;
+  let _guard = UpdateLockGuard::try_acquire()?;
   let user_agent = format!("multi-agent-account-manager/{current_version}");
-  let fallback_name = default_filename_for_platform(&req.version, validated_url.as_str());
-  let filename = sanitize_filename(req.filename.as_deref(), &fallback_name);
+  let filename = signed_filename;
 
   #[cfg(target_os = "android")]
   {
-    let sha = extract_sha256_digest(req.sha256.as_deref());
+    let sha = Some(verified_sha256.clone());
     let res = crate::platform::mobile::download_and_install_apk(
       app,
       validated_url.as_str(),
@@ -935,7 +1066,7 @@ pub async fn download_and_install_update(
     let (dest_path, downloaded) = match download_to_updates_cache(
       app,
       validated_url.as_str(),
-      req.sha256.as_deref(),
+      &verified_sha256,
       &filename,
       &user_agent,
     )
@@ -1564,6 +1695,27 @@ pub async fn fetch_special_thanks(force: bool) -> Result<SpecialThanksInfo, Stri
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn update_signature_and_host_guards() {
+    // 无签名/SHA/size 一律拒绝
+    assert!(verify_update_signature("9.9.9", "macos",
+      "https://github.com/ldjx7/multi-agent-account-manager/releases/download/v9.9.9/a.tar.gz",
+      None, Some(1), "a.tar.gz", None).is_err());
+    assert!(verify_update_signature("9.9.9", "macos",
+      "https://github.com/ldjx7/multi-agent-account-manager/releases/download/v9.9.9/a.tar.gz",
+      Some(&"a".repeat(64)), None, "a.tar.gz", Some("AAAA")).is_err());
+    // 精确白名单
+    assert!(validate_download_url(
+      "https://github.com/ldjx7/multi-agent-account-manager/releases/download/v1/a.exe").is_ok());
+    assert!(validate_download_url("https://evil.github.com/a.exe").is_err());
+    assert!(validate_download_url("https://github.com/other/repo/releases/download/v1/a.exe").is_err());
+    assert!(validate_download_url("https://objects.githubusercontent.com/x").is_ok());
+    // 防降级
+    assert!(!is_newer_version("0.9.12", "0.9.12"));
+    assert!(!is_newer_version("0.9.12", "0.9.11"));
+    assert!(is_newer_version("0.9.12", "0.9.13"));
+  }
 
   #[test]
   fn parse_special_thanks_and_qq_avatar_fallback() {

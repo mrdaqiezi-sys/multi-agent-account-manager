@@ -18,6 +18,46 @@ function localizeAccountAlias(alias: string | null | undefined): string {
   return clean === "已登录账号" ? t("已登录账号") : (alias ?? "");
 }
 
+
+// Mr.Y Labs: device biometric (fingerprint/face) unlock, mobile only.
+const BIOMETRIC_LOCK_KEY = "mrylabs.biometricLock";
+function biometricLockEnabled(): boolean {
+  try { return localStorage.getItem(BIOMETRIC_LOCK_KEY) === "1"; } catch { return false; }
+}
+async function biometricAuthenticate(): Promise<boolean> {
+  const { authenticate } = await import("@tauri-apps/plugin-biometric");
+  await authenticate("解锁 Mr.Y Labs", {
+    title: "Mr.Y Labs 指纹解锁",
+    subtitle: "使用指纹或面容验证身份",
+    cancelTitle: "取消",
+    allowDeviceCredential: true,
+    confirmationRequired: false,
+  });
+  return true;
+}
+async function enforceBiometricLock(): Promise<void> {
+  if (!biometricLockEnabled()) return;
+  const overlay = document.createElement("div");
+  overlay.id = "biometric-lock-overlay";
+  overlay.style.cssText = "position:fixed;inset:0;z-index:2147483647;background:#0b1220;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;font-family:system-ui,sans-serif;";
+  overlay.innerHTML = `<div style="font-size:28px;font-weight:700;">Mr.Y Labs</div>
+    <div style="opacity:.8;">已锁定，请使用指纹或面容解锁</div>
+    <button id="biometric-unlock-btn" type="button" style="padding:12px 32px;border-radius:999px;border:0;background:#1556E8;color:#fff;font-size:16px;">指纹解锁</button>
+    <div id="biometric-lock-error" style="color:#fda4af;min-height:20px;"></div>`;
+  document.body.appendChild(overlay);
+  const tryUnlock = async (): Promise<void> => {
+    try {
+      await biometricAuthenticate();
+      overlay.remove();
+    } catch (e) {
+      const el = overlay.querySelector("#biometric-lock-error");
+      if (el) el.textContent = "验证未通过，请重试";
+    }
+  };
+  overlay.querySelector("#biometric-unlock-btn")?.addEventListener("click", () => void tryUnlock());
+  void tryUnlock();
+}
+
 function trackFeature(feature: string): void {
   const clean = feature.trim().toLowerCase().replace(/[^a-z0-9._-]/g, "_").slice(0, 64);
   if (!clean) return;
@@ -709,6 +749,7 @@ type ModalMode =
       cloudConfigQr?: CloudSyncConfigQrResult | null;
       cloudConfigQrBusy?: boolean;
       cloudConfigImportDraft: string;
+      cloudConfigCodeDraft: string;
       cloudConfigImportBusy?: boolean;
       webdavHint?: string;
       fileExportPassDraft: string;
@@ -2389,7 +2430,7 @@ let nativeLanguageUpdate = Promise.resolve();
 
 function syncNativeLanguage(): Promise<void> {
   const language = getLanguage();
-  document.title = t("叠号");
+  document.title = "Mr.Y Labs";
   nativeLanguageUpdate = nativeLanguageUpdate
     .then(() => invoke<void>("set_app_language", { language }))
     .catch(() => {});
@@ -6285,7 +6326,7 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
     <header class="glass-topbar" data-wx-drag="1">
       <div class="glass-topbar-left" data-wx-drag="1">
         ${renderAppLogoSvg("glass-topbar-brand-img")}
-        <span class="glass-topbar-title">${tHtml("叠号")}</span>
+        <span class="glass-topbar-title">Mr.Y Labs</span>
         <div class="lg-topbar-nav-chips">
           <button class="lg-topbar-chip ${desktopTab === "contacts" ? "active" : ""}" data-desktop-tab="contacts" type="button">${tHtml("通讯录")}</button>
           <button class="lg-topbar-chip ${desktopTab === "pools" ? "active" : ""}" data-desktop-tab="pools" type="button">${tHtml("代理池")}</button>
@@ -9314,6 +9355,8 @@ async function runDownloadAndInstall(): Promise<void> {
         version: res.latestVersion,
         downloadUrl: res.downloadUrl,
         sha256: res.sha256,
+        size: res.size,
+        signature: res.signature,
         filename: res.filename,
       },
     });
@@ -10545,6 +10588,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                   ? `
                 <div class="sync-qr-wrap">
                   <div class="sync-qr-box">${syncModal.cloudConfigQr.qrSvg}</div>
+                  <div class="modal-hint">${tHtml("一次性码（不在二维码内，10 分钟有效，单独告知接收设备）")}：<strong>${escapeHtml(syncModal.cloudConfigQr.oneTimeCode)}</strong></div>
                   <div class="sync-ops-row">
                     <button id="sync-cloud-cfg-copy-btn" class="mini-btn" type="button">${tHtml("复制配置串")}</button>
                   </div>
@@ -10554,6 +10598,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               }
               <div class="sync-inline-row">
                 <input id="sync-cloud-cfg-input" class="modal-input" maxlength="8192" placeholder="${tHtml("粘贴另一台设备生成的 maam-cloud-cfg://... 配置串")}" value="${escapeHtml(syncModal.cloudConfigImportDraft)}" autocomplete="off" spellcheck="false" ${busyAny ? "disabled" : ""} />
+                <input id="sync-cloud-cfg-code" class="modal-input" maxlength="64" placeholder="${tHtml("源设备单独显示的一次性码")}" value="${escapeHtml(syncModal.cloudConfigCodeDraft)}" autocomplete="off" spellcheck="false" ${busyAny ? "disabled" : ""} />
                 <button id="sync-cloud-cfg-import-btn" class="btn primary" type="button" ${busyAny ? "disabled" : ""}>${syncModal.cloudConfigImportBusy ? t("导入中...") : t("导入并拉取同步")}</button>
               </div>
             </div>
@@ -11482,6 +11527,13 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       </div>
       ` : ""}
       <div class="appearance-section">
+        <label class="setting-row" style="padding:0 0 4px;" for="appearance-biometric-lock">
+          <div>
+            <div class="appearance-title">${tHtml("指纹解锁")}</div>
+            <div class="appearance-sub">${tHtml("开启后打开 Mr.Y Labs 需指纹/面容验证（仅移动端；Windows 暂不支持）")}</div>
+          </div>
+          <input id="appearance-biometric-lock" class="setting-checkbox" type="checkbox" ${biometricLockEnabled() ? "checked" : ""} />
+        </label>
         <label class="setting-row" style="padding:0;" for="appearance-reduce-motion">
           <div>
             <div class="appearance-title">${tHtml("减少动态效果")}</div>
@@ -15037,7 +15089,7 @@ function renderMobileMessagesTab(state: ManagerSnapshot): string {
 
   return `
     <div class="mobile-im-header wx-mob-header">
-      <div class="mobile-im-title">${tHtml("叠号")}</div>
+      <div class="mobile-im-title">Mr.Y Labs</div>
       <div class="mobile-im-header-actions">
         <button id="mobile-chat-sort-toggle-btn" class="ghost-icon-btn mobile-sort-btn ${desktopChatSortMode === "recent" ? "active" : ""}" data-chat-sort-toggle="1" type="button" title="${desktopChatSortMode === "recent" ? tHtml("当前：新消息置前（点击切回固定顺序）") : tHtml("当前：固定顺序，可拖动排序（点击切为新消息置前）")}" aria-label="${tHtml("消息列表排序")}">${ICON_SORT}<span>${desktopChatSortMode === "recent" ? tHtml("最近") : tHtml("固定")}</span></button>
         <button id="mobile-quick-menu-btn" class="ghost-icon-btn mobile-plus-btn" type="button" title="${tHtml("快捷菜单")}" aria-label="${tHtml("快捷菜单")}">${ICON_PLUS}</button>
@@ -19802,6 +19854,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       selfHostedDevices: null,
       cloudConfigQr: null,
       cloudConfigImportDraft: "",
+      cloudConfigCodeDraft: "",
       webdavHint: undefined,
       fileExportPassDraft: "",
       fileExportResult: null,
@@ -24526,6 +24579,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       snapshot = await invoke<ManagerSnapshot>("import_cloud_sync_config_uri", {
         configUri: uri,
         pullNow: true,
+        oneTimeCode: cur.cloudConfigCodeDraft.trim() || null,
       });
       syncViewModeFromSnapshot(snapshot);
       if (modal === cur) {
@@ -24543,6 +24597,12 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       }
     }
   };
+
+  document.querySelector<HTMLInputElement>("#sync-cloud-cfg-code")?.addEventListener("input", (ev) => {
+    if (modal.kind !== "sync") return;
+    modal.cloudConfigCodeDraft = (ev.currentTarget as HTMLInputElement).value;
+    modal.error = undefined;
+  });
 
   document.querySelector("#sync-cloud-cfg-import-btn")?.addEventListener("click", async () => {
     const cur = modal;
@@ -30850,6 +30910,19 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     if (valEl) valEl.textContent = `${val}px`;
     updateAppearanceConfig({ glassBlurPx: val }, false);
   });
+  document.querySelector<HTMLInputElement>("#appearance-biometric-lock")?.addEventListener("change", async (ev) => {
+    const input = ev.currentTarget as HTMLInputElement;
+    try {
+      const { checkStatus } = await import("@tauri-apps/plugin-biometric");
+      const status = await checkStatus();
+      if (!status.isAvailable) throw new Error(status.error || "biometric unavailable");
+      await biometricAuthenticate();
+      try { localStorage.setItem(BIOMETRIC_LOCK_KEY, input.checked ? "1" : "0"); } catch {}
+    } catch {
+      input.checked = biometricLockEnabled();
+      window.alert("指纹解锁不可用或验证未通过（Windows 暂不支持）");
+    }
+  });
   document.querySelector<HTMLInputElement>("#appearance-reduce-motion")?.addEventListener("change", (ev) => {
     updateAppearanceConfig({ reduceMotion: Boolean((ev.currentTarget as HTMLInputElement).checked) }, false);
   });
@@ -31227,6 +31300,7 @@ function renderFatalBootstrapError(error: unknown): void {
 }
 
 async function bootstrap(): Promise<void> {
+  void enforceBiometricLock();
   try {
   document.addEventListener(
     "compositionstart",
@@ -31646,6 +31720,15 @@ async function bootstrap(): Promise<void> {
       }),
       3000,
       "listen:ai-reply-notify"
+    ),
+    withBootTimeout(
+      listen<{approvalId:string;payloadHash:string;accountKey:string;summary:string}>("native-desktop-approval", async (event) => {
+        const req = event.payload;
+        const approved = window.confirm(`桌面控制授权确认\n账号：${req.accountKey}\n操作：${req.summary}\n\n批准后仅执行这一批指令。`);
+        try { await invoke("resolve_native_desktop_approval", { approvalId: req.approvalId, payloadHash: req.payloadHash, approved }); } catch (_) {}
+      }),
+      3000,
+      "listen:native-desktop-approval"
     ),
     withBootTimeout(
       listen<DesktopControlProgressPayload>("desktop-control-progress", (event) => {

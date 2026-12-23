@@ -2069,6 +2069,9 @@ impl SessionManager {
       builder = builder.initialization_script(tz_script);
     }
     let popup_timezone_js = timezone_js;
+    let popup_parsed_uuid = parsed_uuid;
+    let popup_profile_dir = profile_dir.to_path_buf();
+    let popup_proxy_url = proxy_url.cloned();
 
     let mut builder = builder
     .on_navigation(move |url| {
@@ -2078,12 +2081,11 @@ impl SessionManager {
       if url.scheme() == "diehao-desktop" {
         use base64::Engine as _;
         let mut req_id = String::new();
-        let mut approved = false;
         let mut payload_b64 = String::new();
         for (k, v) in url.query_pairs() {
           match k.as_ref() {
             "id" => req_id = v.into_owned(),
-            "approved" => approved = v.as_ref() == "1" || v.as_ref() == "true",
+            // 页面参数中的任何 approved 标志一律忽略，批准只认原生审批状态机
             "payload" => payload_b64 = v.into_owned(),
             _ => {}
           }
@@ -2099,7 +2101,7 @@ impl SessionManager {
               let wv_cb = wv_label_for_nav.clone();
               tauri::async_runtime::spawn(async move {
                 mgr_cb
-                  .handle_desktop_webview_action(&app_cb, key_cb, wv_cb, req_id, raw_json, approved)
+                  .handle_desktop_webview_action(&app_cb, key_cb, wv_cb, req_id, raw_json)
                   .await;
               });
             }
@@ -2216,14 +2218,8 @@ impl SessionManager {
       let popup_pending_dl = Arc::clone(&pending_for_popup_dl);
       let popup_tz_js = popup_timezone_js.clone();
 
-      let popup_auto_approve_js = format!(
-        "window.__maamAutoApprove = {};",
-        if mgr_for_popup.auto_approve.load(Ordering::SeqCst) {
-          "true"
-        } else {
-          "false"
-        }
-      );
+      // 弹窗不注入自动审批：__maamAutoApprove 恒 false，watcher 置空
+      let popup_auto_approve_js = "window.__maamAutoApprove = false;".to_string();
       let popup_builder = tauri::WebviewWindowBuilder::new(
         &app_for_popup,
         &popup_label,
@@ -2234,7 +2230,7 @@ impl SessionManager {
       .initialization_script(&popup_auto_approve_js)
       .initialization_script(LOGIN_CAPTURE_INIT_JS.replace(
         "__MAAM_AUTO_APPROVE_WATCHER__",
-        WEBVIEW_AUTO_APPROVE_WATCHER_JS,
+        "",
       ));
       let popup_builder = if let Some(ref tz_script) = popup_tz_js {
         popup_builder.initialization_script(tz_script)
@@ -2268,14 +2264,7 @@ impl SessionManager {
       .on_page_load(move |_pw, payload| {
         if let tauri::webview::PageLoadEvent::Finished = payload.event() {
           if let Some(win) = app_popup_load.get_webview_window(&popup_label_for_load) {
-            let sync_js = format!(
-              "(() => {{ try {{ window.__maamAutoApprove = {}; if (typeof window.__maamSyncAutoApproveWatcher === 'function') window.__maamSyncAutoApproveWatcher(); if (window.__maamAutoApprove && typeof window.__maamScanAutoApprove === 'function') window.__maamScanAutoApprove(); }} catch (_) {{}} }})()",
-              if mgr_popup_load.auto_approve.load(Ordering::SeqCst) {
-                "true"
-              } else {
-                "false"
-              }
-            );
+            let sync_js = "(() => { try { window.__maamAutoApprove = false; } catch (_) {} })()".to_string();
             let _ = win.eval(&sync_js);
           }
         }
@@ -2340,7 +2329,8 @@ impl SessionManager {
               return true;
             }
             if matches!(target.scheme(), "https" | "http") {
-              let _ = open::that_detached(target.as_str());
+              // 非允许域名不直接外部打开（防钓鱼/泄漏），仅关闭弹窗
+              let _ = &target;
               if let Some(pw) = app_popup_nav.get_webview_window(&popup_label_for_close) {
                 #[cfg(target_os = "macos")]
                 platform::detach_macos_popup_navigation_delegate(&pw);
@@ -2352,8 +2342,43 @@ impl SessionManager {
         }
       });
 
+      // 弹窗继承账号隔离：data_store/data_directory + 账号代理，防串号与 IP 泄漏
+      #[allow(unused_mut)]
+      let mut popup_builder = popup_builder;
+      #[cfg(target_os = "macos")]
+      {
+        let _ = &popup_profile_dir;
+        popup_builder = popup_builder.data_store_identifier(*popup_parsed_uuid.as_bytes());
+      }
+      #[cfg(not(target_os = "macos"))]
+      {
+        let _ = &popup_parsed_uuid;
+        popup_builder = popup_builder.data_directory(popup_profile_dir.clone());
+      }
+      #[cfg(windows)]
+      {
+        popup_builder = match popup_proxy_url.as_ref()
+          .map(crate::proxy_bridge::resolve_local_http_proxy).transpose() {
+          Ok(Some(effective)) => popup_builder
+            .additional_browser_args(&platform::windows_proxy_browser_args(&effective)),
+          _ => popup_builder.additional_browser_args(platform::WINDOWS_DEFAULT_ACCOUNT_BROWSER_ARGS),
+        };
+      }
+      #[cfg(not(any(windows, target_os = "macos")))]
+      if let Some(ref proxy) = popup_proxy_url {
+        if let Ok(effective) = crate::proxy_bridge::resolve_local_http_proxy(proxy) {
+          popup_builder = popup_builder.proxy_url(effective);
+        }
+      }
       match popup_builder.build() {
         Ok(popup_window) => {
+          #[cfg(target_os = "macos")]
+          if let Some(wv) = app_for_popup.get_webview(&popup_label) {
+            let proxy = popup_proxy_url.clone();
+            tauri::async_runtime::spawn(async move {
+              let _ = platform::configure_desktop_proxy(&wv, proxy).await;
+            });
+          }
           #[cfg(target_os = "macos")]
           platform::attach_macos_popup_navigation_delegate(&popup_window);
           let mgr_slot = Arc::clone(&mgr_for_popup);

@@ -1977,7 +1977,7 @@ impl SessionManager {
       .await?;
     let account_count = payload.accounts.len();
     let encrypted = Self::encrypt_sync_bundle_async(payload, pass.clone()).await?;
-    let started = crate::sync_bundle::spawn_lan_sync_server(encrypted, pass.clone(), 3, 180).await?;
+    let started = crate::sync_bundle::spawn_lan_sync_server(encrypted, pass.clone(), 1, 180).await?;
 
     {
       let mut locked = self.inner.lock().await;
@@ -2427,8 +2427,10 @@ impl SessionManager {
     app: &AppHandle,
     raw_uri: String,
     pull_now: bool,
+    one_time_code: Option<String>,
   ) -> Result<ManagerSnapshot, String> {
-    let payload = crate::sync_bundle::decode_cloud_sync_config_uri(&raw_uri)?;
+    let payload =
+      crate::sync_bundle::decode_cloud_sync_config_uri(&raw_uri, one_time_code.as_deref())?;
     let req_cfg = crate::sync_bundle::CloudSyncRequestConfig {
       provider: payload.provider,
       url: payload.url,

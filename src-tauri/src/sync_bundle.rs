@@ -17,6 +17,7 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
@@ -562,21 +563,37 @@ pub fn decrypt_sync_blob_envelope(
     .map_err(|_| "同步口令不匹配或附件密文已损坏".to_string())
 }
 
+/// One-time LAN share code: 128-bit random (32 hex chars), shown once in the
+/// share dialog / QR fragment and valid only for the short share window.
+/// Replaces the old 6-digit PIN (~20 bit, offline-brute-forceable).
 pub fn generate_lan_pin() -> String {
-  let mut buf = [0u8; 4];
+  let mut buf = [0u8; 16];
   OsRng.fill_bytes(&mut buf);
-  let val = 100_000 + (u32::from_le_bytes(buf) % 900_000);
-  format!("{val:06}")
+  buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// 256-bit HMAC token derived from the high-entropy one-time code; a sniffed
+/// token cannot be reversed to the code (128-bit) within the share window.
 pub fn derive_lan_token(port: u16, passphrase: &str) -> String {
-  let mut hasher = Sha256::new();
-  hasher.update(format!("maam-lan-v1:{port}:{}", passphrase.trim()).as_bytes());
-  let digest = hasher.finalize();
-  digest[..16]
+  let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(passphrase.trim().as_bytes())
+    .expect("HMAC accepts any key length");
+  mac.update(format!("maam-lan-v2:{port}").as_bytes());
+  mac.finalize()
+    .into_bytes()
     .iter()
     .map(|b| format!("{b:02x}"))
     .collect::<String>()
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+  if a.len() != b.len() {
+    return false;
+  }
+  let mut diff = 0u8;
+  for (x, y) in a.iter().zip(b.iter()) {
+    diff |= x ^ y;
+  }
+  diff == 0
 }
 
 pub fn render_qr_svg(content: &str) -> Result<String, String> {
@@ -822,6 +839,9 @@ pub async fn spawn_lan_sync_server(
   max_downloads: usize,
   ttl_secs: u64,
 ) -> Result<LanServerStarted, String> {
+  if passphrase.trim().chars().count() < 16 {
+    return Err("局域网同步一次性码至少需要 16 个字符，请使用自动生成的高熵码".to_string());
+  }
   let listener = TcpListener::bind("0.0.0.0:0")
     .await
     .map_err(|e| format!("启动局域网同步服务失败: {e}"))?;
@@ -842,10 +862,12 @@ pub async fn spawn_lan_sync_server(
   tokio::spawn(async move {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(ttl_secs);
     let mut remaining = max_downloads.max(1);
-    let mut bad_attempts = 0usize;
+    // Per-source-IP failure budget: one LAN attacker cannot DoS-stop the
+    // share for the intended receiver.
+    let mut bad_attempts_by_ip: HashMap<IpAddr, usize> = HashMap::new();
 
     loop {
-      if remaining == 0 || bad_attempts >= 5 {
+      if remaining == 0 {
         break;
       }
       tokio::select! {
@@ -856,9 +878,12 @@ pub async fn spawn_lan_sync_server(
           break;
         }
         accepted = listener.accept() => {
-          let Ok((mut stream, _)) = accepted else {
+          let Ok((mut stream, peer_addr)) = accepted else {
             break;
           };
+          if bad_attempts_by_ip.get(&peer_addr.ip()).copied().unwrap_or(0) >= 5 {
+            continue;
+          }
           let mut buf = [0u8; 4096];
           let read_res = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buf)).await;
           let Ok(Ok(n)) = read_res else {
@@ -885,8 +910,8 @@ pub async fn spawn_lan_sync_server(
               }
             }
           }
-          if got_token != expected_token {
-            bad_attempts += 1;
+          if !constant_time_eq(got_token.as_bytes(), expected_token.as_bytes()) {
+            *bad_attempts_by_ip.entry(peer_addr.ip()).or_insert(0) += 1;
             let _ = stream
               .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
               .await;
@@ -1375,6 +1400,10 @@ pub struct CloudSyncPushResult {
 pub struct CloudSyncConfigQrResult {
   pub config_uri: String,
   pub qr_svg: String,
+  /// Shown separately from the QR; required to decrypt. Never embedded in
+  /// the QR/config string, so a photographed QR alone reveals nothing.
+  pub one_time_code: String,
+  pub expires_at_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1423,7 +1452,9 @@ fn default_interval_flag() -> u16 {
   10
 }
 
-pub const CLOUD_SYNC_CFG_PREFIX: &str = "maam-cloud-cfg://v1/";
+pub const CLOUD_SYNC_CFG_PREFIX: &str = "maam-cloud-cfg://v2/";
+const CLOUD_SYNC_CFG_V1_PREFIX: &str = "maam-cloud-cfg://v1/";
+const CLOUD_SYNC_CFG_TTL_MS: u64 = 10 * 60 * 1000;
 
 #[allow(dead_code)]
 pub fn is_cloud_sync_config_uri(raw: &str) -> bool {
@@ -1598,6 +1629,23 @@ pub fn validate_cloud_sync_request_config(
   }
 }
 
+fn cloud_cfg_key(one_time_code: &str) -> [u8; 32] {
+  let normalized: String = one_time_code
+    .chars()
+    .filter(|c| c.is_ascii_alphanumeric())
+    .collect::<String>()
+    .to_ascii_lowercase();
+  Sha256::digest(format!("maam-cloud-cfg-v2:{normalized}").as_bytes()).into()
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CloudSyncConfigEnvelope {
+  v: u8,
+  expires_at_ms: u64,
+  nonce: String,
+  ciphertext: String,
+}
+
 pub fn encode_cloud_sync_config_uri(
   payload: &CloudSyncSharePayload,
 ) -> Result<CloudSyncConfigQrResult, String> {
@@ -1615,26 +1663,94 @@ pub fn encode_cloud_sync_config_uri(
   };
   validate_cloud_sync_request_config(&req_cfg, true)?;
   let _ = validate_sync_passphrase(&payload.sync_passphrase)?;
-  let json = serde_json::to_vec(payload).map_err(|e| format!("序列化云同步配置失败: {e}"))?;
-  let encoded = URL_SAFE_NO_PAD.encode(json);
+  // 128-bit one-time code, displayed separately from the QR.
+  let mut code_bytes = [0u8; 16];
+  OsRng.fill_bytes(&mut code_bytes);
+  let code_hex: String = code_bytes.iter().map(|b| format!("{b:02x}")).collect();
+  let one_time_code = format!(
+    "{}-{}-{}-{}",
+    &code_hex[0..8], &code_hex[8..16], &code_hex[16..24], &code_hex[24..32]
+  );
+  let expires_at_ms = now_ms() + CLOUD_SYNC_CFG_TTL_MS;
+  let inner = serde_json::json!({ "expiresAtMs": expires_at_ms, "payload": payload });
+  let plaintext = serde_json::to_vec(&inner).map_err(|e| format!("序列化云同步配置失败: {e}"))?;
+  let cipher = Aes256Gcm::new_from_slice(&cloud_cfg_key(&one_time_code))
+    .map_err(|_| "初始化配置码加密器失败".to_string())?;
+  let mut nonce = [0u8; 12];
+  OsRng.fill_bytes(&mut nonce);
+  let ciphertext = cipher
+    .encrypt(Nonce::from_slice(&nonce), plaintext.as_ref())
+    .map_err(|_| "云同步配置码加密失败".to_string())?;
+  let envelope = CloudSyncConfigEnvelope {
+    v: 2,
+    expires_at_ms,
+    nonce: URL_SAFE_NO_PAD.encode(nonce),
+    ciphertext: URL_SAFE_NO_PAD.encode(ciphertext),
+  };
+  let encoded = URL_SAFE_NO_PAD.encode(
+    serde_json::to_vec(&envelope).map_err(|e| format!("序列化云同步配置码失败: {e}"))?,
+  );
   let config_uri = format!("{CLOUD_SYNC_CFG_PREFIX}{encoded}");
   let qr_svg = render_qr_svg(&config_uri)?;
-  Ok(CloudSyncConfigQrResult { config_uri, qr_svg })
+  Ok(CloudSyncConfigQrResult {
+    config_uri,
+    qr_svg,
+    one_time_code,
+    expires_at_ms,
+  })
 }
 
-pub fn decode_cloud_sync_config_uri(raw: &str) -> Result<CloudSyncSharePayload, String> {
+pub fn decode_cloud_sync_config_uri(
+  raw: &str,
+  one_time_code: Option<&str>,
+) -> Result<CloudSyncSharePayload, String> {
   let trimmed = raw.trim();
+  if trimmed.starts_with(CLOUD_SYNC_CFG_V1_PREFIX) {
+    return Err("旧版明文云同步配置码已停用，请在源设备重新生成加密配置码".to_string());
+  }
   let encoded = trimmed
     .strip_prefix(CLOUD_SYNC_CFG_PREFIX)
-    .ok_or_else(|| "云同步配置码格式无效（应以 maam-cloud-cfg://v1/ 开头）".to_string())?;
+    .ok_or_else(|| "云同步配置码格式无效（应以 maam-cloud-cfg://v2/ 开头）".to_string())?;
+  let code = one_time_code.map(str::trim).filter(|c| !c.is_empty()).ok_or_else(|| {
+    "请输入源设备单独显示的一次性码（不在二维码内）".to_string()
+  })?;
   let bytes = URL_SAFE_NO_PAD
     .decode(encoded.trim())
     .map_err(|_| "云同步配置码编码损坏".to_string())?;
-  if bytes.len() > 64 * 1024 {
+  if bytes.len() > 128 * 1024 {
     return Err("云同步配置码内容过长".to_string());
   }
-  let mut payload: CloudSyncSharePayload =
+  let envelope: CloudSyncConfigEnvelope =
     serde_json::from_slice(&bytes).map_err(|_| "云同步配置码解析失败".to_string())?;
+  if envelope.v != 2 {
+    return Err("不支持的云同步配置码版本".to_string());
+  }
+  if envelope.expires_at_ms <= now_ms() {
+    return Err("云同步配置码已过期，请在源设备重新生成".to_string());
+  }
+  let nonce = URL_SAFE_NO_PAD
+    .decode(&envelope.nonce)
+    .map_err(|_| "云同步配置码编码损坏".to_string())?;
+  let ciphertext = URL_SAFE_NO_PAD
+    .decode(&envelope.ciphertext)
+    .map_err(|_| "云同步配置码编码损坏".to_string())?;
+  if nonce.len() != 12 {
+    return Err("云同步配置码编码损坏".to_string());
+  }
+  let cipher = Aes256Gcm::new_from_slice(&cloud_cfg_key(code))
+    .map_err(|_| "初始化配置码解密器失败".to_string())?;
+  let plaintext = cipher
+    .decrypt(Nonce::from_slice(&nonce), ciphertext.as_ref())
+    .map_err(|_| "一次性码不正确或配置码已损坏".to_string())?;
+  let inner: Value =
+    serde_json::from_slice(&plaintext).map_err(|_| "云同步配置码解析失败".to_string())?;
+  if inner.get("expiresAtMs").and_then(Value::as_u64).unwrap_or(0) <= now_ms() {
+    return Err("云同步配置码已过期，请在源设备重新生成".to_string());
+  }
+  let mut payload: CloudSyncSharePayload = serde_json::from_value(
+    inner.get("payload").cloned().ok_or_else(|| "云同步配置码解析失败".to_string())?,
+  )
+  .map_err(|_| "云同步配置码解析失败".to_string())?;
   if payload.v != 1 {
     return Err("不支持的云同步配置码版本".to_string());
   }
@@ -2696,7 +2812,19 @@ mod tests {
     let qr = encode_cloud_sync_config_uri(&payload).expect("encode cfg");
     assert!(is_cloud_sync_config_uri(&qr.config_uri));
     assert!(qr.qr_svg.contains("<svg"));
-    let decoded = decode_cloud_sync_config_uri(&qr.config_uri).expect("decode cfg");
+    // QR/config string alone must not reveal credentials or the one-time code.
+    assert!(!qr.config_uri.contains("slot-token-9988"));
+    assert!(!qr.config_uri.contains("my-e2ee-passphrase"));
+    assert!(!qr.config_uri.contains(&qr.one_time_code.replace('-', "")));
+    assert!(decode_cloud_sync_config_uri(&qr.config_uri, None).is_err());
+    assert!(decode_cloud_sync_config_uri(&qr.config_uri, Some("0000-0000")).is_err());
+    assert!(decode_cloud_sync_config_uri(
+      "maam-cloud-cfg://v1/eyJ2IjoxfQ",
+      Some(&qr.one_time_code)
+    )
+    .is_err());
+    let decoded =
+      decode_cloud_sync_config_uri(&qr.config_uri, Some(&qr.one_time_code)).expect("decode cfg");
     assert_eq!(decoded.provider, CloudSyncProvider::Cloudflare);
     assert_eq!(decoded.slot_id, "mac-mini");
     assert_eq!(decoded.auth_token, "slot-token-9988");
@@ -2711,9 +2839,22 @@ mod tests {
 
     gist_payload.gist_id = "0123456789abcdef".to_string();
     let gist_qr = encode_cloud_sync_config_uri(&gist_payload).expect("encode gist cfg");
-    let gist_decoded = decode_cloud_sync_config_uri(&gist_qr.config_uri).expect("decode gist cfg");
+    let gist_decoded = decode_cloud_sync_config_uri(&gist_qr.config_uri, Some(&gist_qr.one_time_code)).expect("decode gist cfg");
     assert_eq!(gist_decoded.provider, CloudSyncProvider::GithubGist);
     assert_eq!(gist_decoded.gist_id, "0123456789abcdef");
+  }
+
+  #[test]
+  fn lan_code_high_entropy_and_token_256bit() {
+    let code = generate_lan_pin();
+    assert_eq!(code.len(), 32);
+    assert!(code.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_ne!(code, generate_lan_pin());
+    let token = derive_lan_token(52345, &code);
+    assert_eq!(token.len(), 64);
+    assert_ne!(token, derive_lan_token(52346, &code));
+    assert!(constant_time_eq(token.as_bytes(), token.as_bytes()));
+    assert!(!constant_time_eq(token.as_bytes(), b"0".repeat(64).as_slice()));
   }
 
   #[test]

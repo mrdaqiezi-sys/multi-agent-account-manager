@@ -1,4 +1,9 @@
 use super::*;
+use aes_gcm::aead::{Aead, KeyInit, Payload};
+use aes_gcm::{Aes256Gcm, Nonce};
+use base64::Engine as _;
+use rand::rngs::OsRng;
+use rand::RngCore;
 use rusqlite::{params, Connection, TransactionBehavior};
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
@@ -28,11 +33,155 @@ pub enum MessageWrites<'a> {
 struct Index {
   rows: HashMap<Key, Fingerprint>,
   starts: HashMap<String, usize>,
+  /// Rows still stored as legacy plaintext; forced re-encrypt on next save.
+  plaintext: HashSet<Key>,
+}
+
+const ENC_PREFIX: &str = "enc:v1:";
+
+/// All payload tables except chat messages/tasks (kept searchable for
+/// history/media lookup) are encrypted at rest: settings, cloud session,
+/// accounts, external agents, custom providers, proxy pools/nodes, notes.
+fn encrypt_table(table: &str) -> bool {
+  !matches!(table, "messages" | "tasks")
+}
+
+#[derive(Clone)]
+struct PayloadCipher {
+  key: [u8; 32],
+}
+
+impl PayloadCipher {
+  fn aad(table: &str, owner: &str, id: &str) -> Vec<u8> {
+    format!("maam-db-v1\0{table}\0{owner}\0{id}").into_bytes()
+  }
+
+  fn encrypt(&self, table: &str, owner: &str, id: &str, plaintext: &str) -> DbResult<String> {
+    let cipher = Aes256Gcm::new_from_slice(&self.key)
+      .map_err(|_| "初始化本地加密器失败")?;
+    let mut nonce = [0u8; 12];
+    OsRng.fill_bytes(&mut nonce);
+    let aad = Self::aad(table, owner, id);
+    let ciphertext = cipher
+      .encrypt(Nonce::from_slice(&nonce), Payload { msg: plaintext.as_bytes(), aad: &aad })
+      .map_err(|_| "本地数据加密失败")?;
+    let mut blob = nonce.to_vec();
+    blob.extend_from_slice(&ciphertext);
+    Ok(format!(
+      "{ENC_PREFIX}{}",
+      base64::engine::general_purpose::STANDARD.encode(blob)
+    ))
+  }
+
+  /// Returns (plaintext, was_encrypted). Legacy plaintext rows are accepted
+  /// once and re-encrypted on the next save (see Index::plaintext).
+  fn decrypt(&self, table: &str, owner: &str, id: &str, stored: &str) -> DbResult<(String, bool)> {
+    let Some(encoded) = stored.strip_prefix(ENC_PREFIX) else {
+      return Ok((stored.to_string(), false));
+    };
+    let blob = base64::engine::general_purpose::STANDARD
+      .decode(encoded)
+      .map_err(|_| "本地加密数据编码损坏")?;
+    if blob.len() <= 12 {
+      return Err("本地加密数据损坏".into());
+    }
+    let cipher = Aes256Gcm::new_from_slice(&self.key)
+      .map_err(|_| "初始化本地解密器失败")?;
+    let aad = Self::aad(table, owner, id);
+    let plaintext = cipher
+      .decrypt(
+        Nonce::from_slice(&blob[..12]),
+        Payload { msg: &blob[12..], aad: &aad },
+      )
+      .map_err(|_| "本地数据解密失败（密钥不匹配或数据损坏），已停止写入")?;
+    Ok((String::from_utf8(plaintext).map_err(|_| "本地加密数据非 UTF-8")?, true))
+  }
+}
+
+fn restrict_permissions(path: &Path, mode: u32) {
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+  }
+  #[cfg(not(unix))]
+  {
+    let _ = (path, mode);
+  }
+}
+
+fn restrict_database_files(directory: &Path) {
+  restrict_permissions(directory, 0o700);
+  for name in ["accounts.db", "accounts.db-wal", "accounts.db-shm", "accounts.key"] {
+    restrict_permissions(&directory.join(name), 0o600);
+  }
+}
+
+/// Overwrite then remove a legacy plaintext file. Best-effort on SSD/CoW
+/// filesystems; the encrypted database is the source of truth afterwards.
+fn secure_delete_file(path: &Path) {
+  if let Ok(metadata) = fs::metadata(path) {
+    if let Ok(mut file) = fs::OpenOptions::new().write(true).open(path) {
+      let zeros = vec![0u8; 8192];
+      let mut remaining = metadata.len();
+      while remaining > 0 {
+        let chunk = remaining.min(zeros.len() as u64) as usize;
+        if file.write_all(&zeros[..chunk]).is_err() {
+          break;
+        }
+        remaining -= chunk as u64;
+      }
+      let _ = file.sync_all();
+    }
+  }
+  let _ = fs::remove_file(path);
+}
+
+/// Master key: 0600 key file in the app data directory (0700). The key is
+/// never stored in the database, settings, logs, or chat. If an encrypted
+/// database exists but the key is gone, refuse to mint a new key (that would
+/// silently orphan the data) and stop writes instead.
+fn load_or_create_master_key(directory: &Path) -> DbResult<PayloadCipher> {
+  let key_path = directory.join("accounts.key");
+  if key_path.try_exists()? {
+    let raw = fs::read_to_string(&key_path)?;
+    let hex = raw.trim();
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+      return Err("本地主密钥文件损坏，已停止写入".into());
+    }
+    let mut key = [0u8; 32];
+    for (i, byte) in key.iter_mut().enumerate() {
+      *byte = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16)
+        .map_err(|_| "本地主密钥文件损坏，已停止写入")?;
+    }
+    restrict_permissions(&key_path, 0o600);
+    return Ok(PayloadCipher { key });
+  }
+  if directory.join("accounts.db").try_exists()? {
+    return Err("本地主密钥缺失，无法解密已有账号数据库，已停止写入".into());
+  }
+  let mut key = [0u8; 32];
+  OsRng.fill_bytes(&mut key);
+  let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+  let mut options = fs::OpenOptions::new();
+  options.write(true).create_new(true);
+  #[cfg(unix)]
+  {
+    use std::os::unix::fs::OpenOptionsExt;
+    options.mode(0o600);
+  }
+  let mut file = options.open(&key_path)?;
+  file.write_all(hex.as_bytes())?;
+  file.sync_all()?;
+  restrict_permissions(&key_path, 0o600);
+  Ok(PayloadCipher { key })
 }
 
 struct Database {
   connection: Connection,
   index: Index,
+  cipher: PayloadCipher,
+  directory: PathBuf,
 }
 
 pub struct AccountStorage {
@@ -106,6 +255,7 @@ struct Writer<'a> {
   old: &'a Index,
   next: Index,
   messages: MessageWrites<'a>,
+  cipher: &'a PayloadCipher,
 }
 
 impl Writer<'_> {
@@ -115,7 +265,13 @@ impl Writer<'_> {
     let payload = serde_json::to_string(record)?;
     let key = (table, owner.to_owned(), id.to_owned());
     let stamp = (position, Sha256::digest(payload.as_bytes()).into());
-    if self.old.rows.get(&key) != Some(&stamp) {
+    let force_reencrypt = self.old.plaintext.contains(&key);
+    if force_reencrypt || self.old.rows.get(&key) != Some(&stamp) {
+      let payload = if encrypt_table(table) {
+        self.cipher.encrypt(table, owner, id, &payload)?
+      } else {
+        payload
+      };
       if table == "tasks" {
         self.connection.prepare_cached(
           "INSERT INTO tasks(owner,id,payload) VALUES(?1,?2,?3)
@@ -266,6 +422,7 @@ struct Reader<'a> {
   connection: &'a Connection,
   index: Index,
   full: bool,
+  cipher: &'a PayloadCipher,
 }
 
 impl Reader<'_> {
@@ -276,9 +433,13 @@ impl Reader<'_> {
     let mut rows = statement.query([owner])?;
     let mut items = Vec::new();
     while let Some(row) = rows.next()? {
-      let id = row.get(0)?;
+      let id: String = row.get(0)?;
       let position = row.get(1)?;
-      let payload: String = row.get(2)?;
+      let stored: String = row.get(2)?;
+      let (payload, was_encrypted) = self.cipher.decrypt(table, owner, &id, &stored)?;
+      if encrypt_table(table) && !was_encrypted {
+        self.index.plaintext.insert((table, owner.to_owned(), id.clone()));
+      }
       self.index.rows.insert((table, owner.to_owned(), id), (position, Sha256::digest(payload.as_bytes()).into()));
       items.push(serde_json::from_str(&payload)?);
     }
@@ -322,8 +483,8 @@ impl Reader<'_> {
     Ok(messages)
   }
 
-  fn load(connection: &Connection, full: bool) -> DbResult<(AccountsStoreFile, Index)> {
-    let mut reader = Reader { connection, full, index: Index::default() };
+  fn load(connection: &Connection, full: bool, cipher: &PayloadCipher) -> DbResult<(AccountsStoreFile, Index)> {
+    let mut reader = Reader { connection, full, index: Index::default(), cipher };
     let mut statement = connection.prepare("SELECT owner,first_live FROM threads")?;
     reader.index.starts = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
       .collect::<rusqlite::Result<_>>()?;
@@ -469,6 +630,8 @@ impl Database {
 
   fn open(directory: &Path) -> DbResult<(Self, AccountsStoreFile)> {
     fs::create_dir_all(directory)?;
+    restrict_permissions(directory, 0o700);
+    let cipher = load_or_create_master_key(directory)?;
     let path = directory.join("accounts.db");
     let legacy = directory.join("accounts.json");
     let backup = directory.join("accounts.json.bak");
@@ -490,9 +653,9 @@ impl Database {
         let mut source = if migrated { read_legacy(&legacy)? } else { AccountsStoreFile::default() };
         prepare_topics(&mut source);
         create_schema(&transaction)?;
-        let writer = Writer { connection: &transaction, old: &Index::default(), next: Index::default(), messages: MessageWrites::All };
+        let writer = Writer { connection: &transaction, old: &Index::default(), next: Index::default(), messages: MessageWrites::All, cipher: &cipher };
         writer.write(&source)?;
-        let (copy, index) = Reader::load(&transaction, true)?;
+        let (copy, index) = Reader::load(&transaction, true, &cipher)?;
         if copy != source {
           return Err("账号数据导入校验失败".into());
         }
@@ -502,18 +665,26 @@ impl Database {
         }
         (copy, index)
       }
-      SCHEMA => Reader::load(&transaction, false)?,
+      SCHEMA => Reader::load(&transaction, false, &cipher)?,
       _ => return Err("数据库版本不兼容，请使用更新版本的叠号".into()),
     };
     transaction.commit()?;
     connection.execute_batch("PRAGMA journal_mode=WAL;")?;
+    restrict_database_files(directory);
+    // Legacy plaintext copies must not survive migration.
     if migrated {
-      if let Err(error) = fs::rename(&legacy, &backup) {
-        eprintln!("旧数据保留在原路径，备份重命名失败：{error}");
-      }
+      secure_delete_file(&legacy);
       trim_cache(&mut store);
     }
-    let mut database = Self { connection, index };
+    if backup.try_exists().unwrap_or(false) {
+      secure_delete_file(&backup);
+    }
+    let mut database = Self {
+      connection,
+      index,
+      cipher,
+      directory: directory.to_path_buf(),
+    };
     if recover_interrupted(&mut store) {
       database.save(&mut store, MessageWrites::All)?;
     }
@@ -526,9 +697,10 @@ impl Database {
       self.filter_history(store)?;
     }
     let transaction = self.connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let writer = Writer { connection: &transaction, old: &self.index, next: Index::default(), messages };
+    let writer = Writer { connection: &transaction, old: &self.index, next: Index::default(), messages, cipher: &self.cipher };
     let next = writer.write(store)?;
     transaction.commit()?;
+    restrict_database_files(&self.directory);
     self.index = next;
     trim_cache(store);
     Ok(())
@@ -751,7 +923,7 @@ mod tests {
   }
 
   #[test]
-  fn legacy_json_migrates_to_sqlite_and_creates_backup() {
+  fn legacy_json_migrates_to_sqlite_and_securely_deletes_plaintext() {
     let dir = TempDir::new("migrate");
     let legacy = dir.0.join("accounts.json");
     let mut initial = AccountsStoreFile::default();
@@ -768,7 +940,7 @@ mod tests {
     assert!(notice.is_none());
     assert!(storage.error().is_none());
     assert!(dir.0.join("accounts.db").exists());
-    assert!(dir.0.join("accounts.json.bak").exists());
+    assert!(!dir.0.join("accounts.json.bak").exists());
     assert!(!legacy.exists());
     assert_eq!(store.group_chats.len(), 1);
     assert_eq!(store.group_chats[0].messages.len(), 2);
@@ -893,6 +1065,47 @@ mod tests {
       Some("deadbeef1234")
     );
     assert!(storage.find_sync_blob_sha256("missing.png").is_none());
+  }
+
+  #[test]
+  fn payload_cipher_roundtrip_and_aad_binding() {
+    let cipher = PayloadCipher { key: [7u8; 32] };
+    let stored = cipher.encrypt("state", "", "settings", "{\"api_key\":\"fake-secret\"}").unwrap();
+    assert!(stored.starts_with(ENC_PREFIX));
+    assert!(!stored.contains("fake-secret"));
+    let (plain, was_encrypted) = cipher.decrypt("state", "", "settings", &stored).unwrap();
+    assert!(was_encrypted);
+    assert!(plain.contains("fake-secret"));
+    // Ciphertext is bound to table/owner/id: transplanting must fail.
+    assert!(cipher.decrypt("accounts", "", "settings", &stored).is_err());
+    assert!(cipher.decrypt("state", "", "cloud_account", &stored).is_err());
+    // Legacy plaintext is reported so the writer re-encrypts it.
+    let (_, was_encrypted) = cipher.decrypt("state", "", "settings", "{}").unwrap();
+    assert!(!was_encrypted);
+  }
+
+  #[test]
+  fn sensitive_payloads_encrypted_at_rest_and_key_file_0600() {
+    let dir = TempDir::new("encrypted");
+    let legacy = dir.0.join("accounts.json");
+    let (mut storage, mut store, notice) = AccountStorage::open(&legacy);
+    assert!(notice.is_none());
+    store.settings.webdav.password = "fake-webdav-password".to_string();
+    storage.save(&mut store, MessageWrites::All).unwrap();
+    drop(storage);
+    let db_bytes = fs::read(dir.0.join("accounts.db")).unwrap();
+    assert!(!db_bytes.windows(18).any(|w| w == b"fake-webdav-passwo"));
+    #[cfg(unix)]
+    {
+      use std::os::unix::fs::PermissionsExt;
+      let mode = fs::metadata(dir.0.join("accounts.key")).unwrap().permissions().mode() & 0o777;
+      assert_eq!(mode, 0o600);
+      let db_mode = fs::metadata(dir.0.join("accounts.db")).unwrap().permissions().mode() & 0o777;
+      assert_eq!(db_mode, 0o600);
+    }
+    let (_, restored, notice2) = AccountStorage::open(&legacy);
+    assert!(notice2.is_none());
+    assert_eq!(restored.settings.webdav.password, "fake-webdav-password");
   }
 
   #[test]
