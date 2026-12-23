@@ -3109,7 +3109,7 @@ mod desktop_runtime {
 
     let mut next_map: HashMap<String, Vec<PoolLocalNode>> = HashMap::new();
     for ((pid, node, _), port) in active_items.iter().zip(pool_ports.iter()) {
-      if let Ok(u) = Url::parse(&local_proxy_url(port)) {
+      if let Ok(u) = Url::parse(&local_proxy_url(*port)) {
         next_map.entry(pid.clone()).or_default().push(PoolLocalNode {
           node_id: node.id.clone(),
           name: node.name.clone(),
@@ -3121,7 +3121,7 @@ mod desktop_runtime {
     let next_relay_url = relay_port.and_then(|p| Url::parse(&local_proxy_url(p)).ok());
     let mut next_chained_map: HashMap<String, Url> = HashMap::new();
     for (spec, port) in chained_specs.iter().zip(chain_ports.iter()) {
-      if let Ok(u) = Url::parse(&local_proxy_url(port)) {
+      if let Ok(u) = Url::parse(&local_proxy_url(*port)) {
         next_chained_map.insert(spec.account_uuid.clone(), u);
       }
     }
