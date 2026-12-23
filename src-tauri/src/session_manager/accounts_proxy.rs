@@ -876,6 +876,7 @@ impl SessionManager {
     subscription_nodes: Option<Vec<SubscriptionNode>>,
     bypass_tun: bool,
     dynamic_rotating: bool,
+    allow_skip_cert_verify: bool,
     enable_ipv6: Option<bool>,
   ) -> Result<ManagerSnapshot, String> {
     let name = raw_name.trim();
@@ -957,6 +958,7 @@ impl SessionManager {
         subscription_updated_at_ms: sub_updated_ms,
         bypass_tun,
         dynamic_rotating,
+        allow_skip_cert_verify,
         updated_at_ms: now_ms(),
       };
       let prev_dynamic_rotating = prev_pool.as_ref().map(|p| p.dynamic_rotating);
@@ -1356,6 +1358,7 @@ impl SessionManager {
     raw_proxies: &[String],
     subscription_nodes: Option<Vec<SubscriptionNode>>,
     bypass_tun: bool,
+    allow_skip_cert_verify: bool,
     enable_ipv6: Option<bool>,
   ) -> Result<Vec<ProxyPoolNodeTestResult>, String> {
     crate::observability::record_feature("proxy_pool.test");
@@ -1429,6 +1432,7 @@ impl SessionManager {
         app,
         &sub_nodes,
         bypass_tun,
+        allow_skip_cert_verify,
         effective_ipv6,
         target_url.as_deref(),
       )

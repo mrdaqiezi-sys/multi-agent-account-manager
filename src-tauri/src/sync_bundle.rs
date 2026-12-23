@@ -2661,6 +2661,7 @@ mod tests {
         subscription_updated_at_ms: None,
         bypass_tun: true,
         dynamic_rotating: false,
+      allow_skip_cert_verify: false,
         updated_at_ms: 1700000000000,
       }],
       provider_order: Vec::new(),

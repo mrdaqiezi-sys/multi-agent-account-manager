@@ -425,6 +425,7 @@ export interface ProxyPool {
   subscriptionUpdatedAtMs?: number | null;
   bypassTun?: boolean;
   dynamicRotating?: boolean;
+  allowSkipCertVerify?: boolean;
 }
 
 export interface CueAgentProfile {

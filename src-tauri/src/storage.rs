@@ -953,6 +953,8 @@ pub struct ProxyPool {
   #[serde(default)]
   pub dynamic_rotating: bool,
   #[serde(default)]
+  pub allow_skip_cert_verify: bool,
+  #[serde(default)]
   pub updated_at_ms: u64,
 }
 

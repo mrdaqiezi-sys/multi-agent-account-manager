@@ -321,6 +321,7 @@ pub async fn sync_runtime(
   accounts: &[AccountRecord],
 ) -> Result<(), String> {
   let enable_ipv6 = relay.enable_ipv6;
+  super::set_allow_skip_cert_verify(pools.iter().any(|p| p.allow_skip_cert_verify));
   let entries: Vec<_> = pools
     .iter()
     .flat_map(|pool| {
@@ -552,11 +553,13 @@ pub async fn test_subscription_nodes_temp(
   _app: &AppHandle,
   nodes: &[SubscriptionNode],
   _bypass_tun: bool,
+  allow_skip_cert_verify: bool,
   enable_ipv6: bool,
   target_url: Option<&str>,
 ) -> Result<Vec<NodeProbe>, String> {
   static PROBE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
   let _guard = PROBE_LOCK.lock().await;
+  super::set_allow_skip_cert_verify(allow_skip_cert_verify);
   let nodes: Vec<_> = nodes
     .iter()
     .filter(|node| node.enabled)

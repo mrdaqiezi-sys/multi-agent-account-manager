@@ -487,6 +487,7 @@ type ModalMode =
       timezoneDraft: string;
       bypassTunDraft: boolean;
       dynamicRotatingDraft: boolean;
+      allowSkipCertVerifyDraft: boolean;
       selectedAccounts: AccountKey[];
       sourceTab: "sub" | "manual";
       subUrlDraft: string;
@@ -13262,6 +13263,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                                         <span class="pool-proto-tag">${escapeHtml(n.protocol.toUpperCase())}</span>
                                         <span class="pool-sub-name" title="${escapeHtml(`${n.server}:${n.port}`)}">${escapeHtml(n.name)}</span>
                                         ${renderSubLatency(n)}
+                                        ${(() => { const r = ppModal.subTestMap?.[n.id]; return r && !r.ok ? `<span class="pool-sub-error-reason" style="flex-basis:100%;font-size:11px;color:#f87171;word-break:break-all">${escapeHtml(r.message)}</span>` : ""; })()}
                                       </label>
                                     `
                                       )
@@ -13270,8 +13272,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                             </div>
                           `
                           : `<div class="modal-hint">${tHtml("支持 vmess / vless / ss / trojan / hysteria2 / tuic / anytls。仅监听本机随机端口供绑定账号使用，不改系统代理。")}</div>`}
-                      ${ppModal.subNodes.some((n) => Boolean((n.outbound as { tls?: { insecure?: boolean } } | null)?.tls?.insecure)) ? `<div class="update-error-box" role="alert">${tHtml("警告：部分节点要求 skip-cert-verify（跳过证书校验）。默认已忽略、仍校验证书；仅在你显式开启环境变量 MAAM_ALLOW_SKIP_CERT_VERIFY=1 后才生效。")}</div>` : ""}
-                      }
+                      ${ppModal.subNodes.some((n) => Boolean((n.outbound as { tls?: { insecure?: boolean } } | null)?.tls?.insecure)) ? `<div class="update-error-box" role="alert">${tHtml("警告：部分节点要求 skip-cert-verify（跳过证书校验）。默认忽略、仍校验证书；开启下方「允许跳过证书校验」开关后才生效。")}</div>` : ""}
                     `
                     : `
                       <textarea id="pool-proxies-input" class="modal-input pool-textarea" rows="4" placeholder="http://{account}:TOKEN@127.0.0.1:2260&#10;https://user:pass@proxy.example.com:8443&#10;http://127.0.0.1:17891-17895&#10;socks5://user:pass@1.2.3.4:1080" spellcheck="false" ${saving ? "disabled" : ""}>${escapeHtml(ppModal.proxiesDraft)}</textarea>
@@ -13310,6 +13311,10 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               <label class="pool-bypass-tun-row">
                 <input id="pool-dynamic-rotating-checkbox" type="checkbox" ${ppModal.dynamicRotatingDraft ? "checked" : ""} ${saving ? "disabled" : ""} />
                 <span>${tHtml("动态轮换模式（按请求/连接自动换 IP，适配住宅动态代理；同代理保活不冲突）")}</span>
+              </label>
+              <label class="pool-bypass-tun-row">
+                <input id="pool-allow-skip-cert-checkbox" type="checkbox" ${ppModal.allowSkipCertVerifyDraft ? "checked" : ""} ${saving ? "disabled" : ""} />
+                <span>${tHtml("允许跳过证书校验 skip-cert-verify（仅住宅/自签节点需要时开启，有中间人风险）")}</span>
               </label>
             </div>
             <div class="proxy-pool-col">
@@ -21551,6 +21556,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           timezoneDraft: "",
           bypassTunDraft: true,
           dynamicRotatingDraft: false,
+          allowSkipCertVerifyDraft: false,
           selectedAccounts: [],
           sourceTab: isSub ? "sub" : "manual",
           subUrlDraft: isSub ? nodeUrl : "",
@@ -25737,6 +25743,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       timezoneDraft: targetPool?.timezone ?? "",
       bypassTunDraft: targetPool?.bypassTun ?? true,
       dynamicRotatingDraft: Boolean(targetPool?.dynamicRotating),
+      allowSkipCertVerifyDraft: Boolean(targetPool?.allowSkipCertVerify),
       selectedAccounts,
       sourceTab: defaultProxyPoolSourceTab(targetPool),
       subUrlDraft: targetPool?.subscriptionUrl ?? "",
@@ -25844,6 +25851,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           timezoneDraft: found.timezone ?? "",
           bypassTunDraft: found.bypassTun ?? true,
           dynamicRotatingDraft: Boolean(found.dynamicRotating),
+          allowSkipCertVerifyDraft: Boolean(found.allowSkipCertVerify),
           selectedAccounts: state.accounts
             .filter((a) => a.proxyPoolId === found.id)
             .map((a) => ({ providerId: a.providerId, uuid: a.uuid })),
@@ -25874,6 +25882,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         timezoneDraft: "",
         bypassTunDraft: true,
         dynamicRotatingDraft: false,
+        allowSkipCertVerifyDraft: false,
         selectedAccounts: [],
         sourceTab: defaultProxyPoolSourceTab(),
         subUrlDraft: "",
@@ -25986,7 +25995,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           timezone: cur.timezoneDraft.trim() || null, accountKeys: cur.selectedAccounts,
           subscriptionUrl: source, nodeFilter: cur.subFilterDraft.trim() || null,
           subscriptionNodes: cur.subNodes, bypassTun: cur.bypassTunDraft,
-          dynamicRotating: cur.dynamicRotatingDraft, enableIpv6: cur.relayEnableIpv6Draft,
+          dynamicRotating: cur.dynamicRotatingDraft, allowSkipCertVerify: cur.allowSkipCertVerifyDraft, enableIpv6: cur.relayEnableIpv6Draft,
         });
         cur.saving = false;
         if (!saved) { cur.subError = t("节点已解析但保存代理池失败，请检查后点「保存并应用」"); render(); return; }
@@ -26093,6 +26102,14 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         }
       });
     document
+      .querySelector<HTMLInputElement>("#pool-allow-skip-cert-checkbox")
+      ?.addEventListener("change", (e) => {
+        if (modal.kind === "proxy-pool") {
+          modal.allowSkipCertVerifyDraft = (e.currentTarget as HTMLInputElement).checked;
+          render();
+        }
+      });
+    document
       .querySelector<HTMLInputElement>("#pool-dynamic-rotating-checkbox")
       ?.addEventListener("change", (e) => {
         if (modal.kind === "proxy-pool") {
@@ -26194,6 +26211,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
             rawProxies: [],
             subscriptionNodes: cur.subNodes,
             bypassTun: cur.bypassTunDraft,
+            allowSkipCertVerify: cur.allowSkipCertVerifyDraft,
             enableIpv6: cur.relayEnableIpv6Draft,
           });
           if (modal === cur) {
@@ -26216,6 +26234,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
             rawProxies: lines,
             subscriptionNodes: null,
             bypassTun: cur.bypassTunDraft,
+            allowSkipCertVerify: cur.allowSkipCertVerifyDraft,
             enableIpv6: cur.relayEnableIpv6Draft,
           });
           if (modal === cur) {
@@ -30810,6 +30829,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
             currentModal.subNodes.length > 0 ? currentModal.subNodes : null,
           bypassTun: currentModal.bypassTunDraft,
           dynamicRotating: currentModal.dynamicRotatingDraft,
+          allowSkipCertVerify: currentModal.allowSkipCertVerifyDraft,
           enableIpv6: currentModal.relayEnableIpv6Draft,
         });
       } finally {

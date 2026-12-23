@@ -178,7 +178,8 @@ fn build_tls_object(
   }
   let reality_pk = reality_pk.filter(|s| !s.is_empty());
   let effective_fp = fingerprint
-    .filter(|s| !s.is_empty())
+    .as_deref()
+    .and_then(normalize_fingerprint)
     .or_else(|| reality_pk.as_ref().map(|_| "chrome".to_string()));
   if let Some(fp) = effective_fp {
     tls.insert(
@@ -250,11 +251,90 @@ fn extract_uri_password(parsed: &Url) -> String {
   }
 }
 
+static ALLOW_SKIP_CERT_VERIFY: std::sync::atomic::AtomicBool =
+  std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_allow_skip_cert_verify(allow: bool) {
+  ALLOW_SKIP_CERT_VERIFY.store(allow, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub(crate) fn allow_skip_cert_verify() -> bool {
   // Explicit opt-in only: subscription-provided skip-cert-verify/insecure
-  // is ignored by default; user must set MAAM_ALLOW_SKIP_CERT_VERIFY=1
-  // (UI shows a warning and requires explicit enable before saving nodes).
-  std::env::var("MAAM_ALLOW_SKIP_CERT_VERIFY").is_ok_and(|v| v == "1")
+  // is ignored by default; user enables the in-app proxy-pool toggle
+  // (persisted per pool, applied at runtime/test) or sets the env var.
+  ALLOW_SKIP_CERT_VERIFY.load(std::sync::atomic::Ordering::Relaxed)
+    || std::env::var("MAAM_ALLOW_SKIP_CERT_VERIFY").is_ok_and(|v| v == "1")
+}
+
+pub(crate) fn normalize_fingerprint(raw: &str) -> Option<String> {
+  for part in raw.split(',') {
+    let fp = part.trim().to_ascii_lowercase();
+    match fp.as_str() {
+      "chrome" | "firefox" | "edge" | "safari" | "360" | "qq" | "ios" | "android"
+      | "random" | "randomized" => {
+        return Some(if matches!(fp.as_str(), "random" | "randomized") {
+          "chrome".to_string()
+        } else {
+          fp
+        });
+      }
+      _ => {}
+    }
+  }
+  None
+}
+
+pub(crate) fn normalize_alpn_value(v: &Value) -> Vec<String> {
+  match v {
+    Value::Array(arr) => arr.iter().filter_map(val_as_str).collect(),
+    Value::String(s) => s
+      .split(',')
+      .map(str::trim)
+      .filter(|a| !a.is_empty())
+      .map(ToString::to_string)
+      .collect(),
+    _ => Vec::new(),
+  }
+}
+
+pub(crate) fn normalize_packet_encoding(raw: &str) -> Option<&'static str> {
+  match raw.trim().to_ascii_lowercase().as_str() {
+    "xudp" => Some("xudp"),
+    "packetaddr" | "packet-addr" => Some("packetaddr"),
+    _ => None,
+  }
+}
+
+/// Split ws/httpupgrade early-data (`/path?ed=2048`) into sing-box fields.
+pub(crate) fn split_early_data(path: &str) -> (String, Option<u64>) {
+  if let Some((base, query)) = path.split_once('?') {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut ed: Option<u64> = None;
+    for pair in query.split('&') {
+      if let Some(v) = pair.strip_prefix("ed=") {
+        ed = v.parse::<u64>().ok().filter(|n| *n > 0);
+      } else if !pair.is_empty() {
+        kept.push(pair);
+      }
+    }
+    if ed.is_some() {
+      let clean = if kept.is_empty() {
+        base.to_string()
+      } else {
+        format!("{base}?{}", kept.join("&"))
+      };
+      return (clean, ed);
+    }
+  }
+  (path.to_string(), None)
+}
+
+pub(crate) fn first_host(raw: Option<&str>) -> Option<String> {
+  raw
+    .and_then(|h| h.split(',').next())
+    .map(str::trim)
+    .filter(|s| !s.is_empty())
+    .map(ToString::to_string)
 }
 
 pub(crate) fn sanitize_singbox_outbound(ob: &mut serde_json::Map<String, Value>) {
@@ -268,6 +348,117 @@ pub(crate) fn sanitize_singbox_outbound(ob: &mut serde_json::Map<String, Value>)
   ob.remove("detour");
   ob.remove("bind_interface");
   ob.remove("routing_mark");
+
+  // Normalize transport: early-data split, xhttp unsupported marker removal.
+  let transport_kind = ob
+    .get("transport")
+    .and_then(|t| t.get("type"))
+    .and_then(|v| v.as_str())
+    .unwrap_or("")
+    .to_ascii_lowercase();
+  if matches!(transport_kind.as_str(), "ws" | "httpupgrade") {
+    if let Some(tr) = ob.get_mut("transport").and_then(|v| v.as_object_mut()) {
+      if let Some(path) = tr.get("path").and_then(|v| v.as_str()).map(ToString::to_string) {
+        let (clean, ed) = split_early_data(&path);
+        if ed.is_some() {
+          tr.insert("path".to_string(), json!(clean));
+          tr.entry("max_early_data".to_string())
+            .or_insert_with(|| json!(ed.unwrap()));
+          tr.entry("early_data_header_name".to_string())
+            .or_insert_with(|| json!("Sec-WebSocket-Protocol"));
+        }
+      }
+    }
+  }
+  if transport_kind == "xhttp" {
+    // sing-box has no xhttp transport; keep explicit marker in tag name
+    // is handled at parse time. Drop transport rather than fake TCP.
+    ob.remove("transport");
+  }
+  // flow only valid on raw TCP/TLS (vision); strip with ws/grpc/http.
+  if matches!(
+    transport_kind.as_str(),
+    "ws" | "grpc" | "http" | "httpupgrade" | "xhttp"
+  ) {
+    ob.remove("flow");
+  }
+  // packet_encoding normalize
+  let pe = ob
+    .get("packet_encoding")
+    .or_else(|| ob.get("packet-encoding"))
+    .and_then(|v| v.as_str())
+    .and_then(normalize_packet_encoding);
+  ob.remove("packet-encoding");
+  match pe {
+    Some(v) => {
+      ob.insert("packet_encoding".to_string(), json!(v));
+    }
+    None => {
+      ob.remove("packet_encoding");
+    }
+  }
+  // TLS normalize: fingerprint, ALPN string form, SNI fallback.
+  {
+    let server = ob
+      .get("server")
+      .and_then(|v| v.as_str())
+      .unwrap_or("")
+      .to_string();
+    let ws_host = ob
+      .get("transport")
+      .and_then(|t| t.get("headers"))
+      .and_then(|h| h.get("Host").or_else(|| h.get("host")))
+      .and_then(|v| v.as_str())
+      .map(ToString::to_string)
+      .or_else(|| {
+        ob.get("transport")
+          .and_then(|t| t.get("host"))
+          .and_then(|v| match v {
+            Value::String(s) => Some(s.clone()),
+            Value::Array(a) => a.first().and_then(|x| x.as_str()).map(ToString::to_string),
+            _ => None,
+          })
+      });
+    if let Some(tls) = ob.get_mut("tls").and_then(|v| v.as_object_mut()) {
+      if tls.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let has_sni = tls
+          .get("server_name")
+          .and_then(|v| v.as_str())
+          .is_some_and(|s| !s.is_empty());
+        if !has_sni {
+          if let Some(sni) = first_host(ws_host.as_deref()).or_else(|| {
+            (!server.is_empty()
+              && server.parse::<std::net::IpAddr>().is_err())
+            .then(|| server.clone())
+          }) {
+            tls.insert("server_name".to_string(), json!(sni));
+          }
+        }
+      }
+      if let Some(alpn_val) = tls.get("alpn").cloned() {
+        let norm = normalize_alpn_value(&alpn_val);
+        if norm.is_empty() {
+          tls.remove("alpn");
+        } else {
+          tls.insert("alpn".to_string(), json!(norm));
+        }
+      }
+      if let Some(utls) = tls.get_mut("utls").and_then(|v| v.as_object_mut()) {
+        let fp = utls
+          .get("fingerprint")
+          .and_then(|v| v.as_str())
+          .and_then(normalize_fingerprint);
+        match fp {
+          Some(f) => {
+            utls.insert("fingerprint".to_string(), json!(f));
+          }
+          None => {
+            utls.insert("fingerprint".to_string(), json!("chrome"));
+          }
+        }
+      }
+    }
+  }
 
   let kind = ob
     .get("type")
@@ -377,7 +568,15 @@ fn build_transport_object(
       let mut obj = serde_json::Map::new();
       obj.insert("type".to_string(), json!("ws"));
       if let Some(p) = path.filter(|s| !s.is_empty()) {
-        obj.insert("path".to_string(), json!(p));
+        let (clean, ed) = split_early_data(&p);
+        obj.insert("path".to_string(), json!(clean));
+        if let Some(ed) = ed {
+          obj.insert("max_early_data".to_string(), json!(ed));
+          obj.insert(
+            "early_data_header_name".to_string(),
+            json!("Sec-WebSocket-Protocol"),
+          );
+        }
       }
       if let Some(h) = host.filter(|s| !s.is_empty()) {
         obj.insert("headers".to_string(), json!({ "Host": h }));
@@ -415,7 +614,15 @@ fn build_transport_object(
       let mut obj = serde_json::Map::new();
       obj.insert("type".to_string(), json!("httpupgrade"));
       if let Some(p) = path.filter(|s| !s.is_empty()) {
-        obj.insert("path".to_string(), json!(p));
+        let (clean, ed) = split_early_data(&p);
+        obj.insert("path".to_string(), json!(clean));
+        if let Some(ed) = ed {
+          obj.insert("max_early_data".to_string(), json!(ed));
+          obj.insert(
+            "early_data_header_name".to_string(),
+            json!("Sec-WebSocket-Protocol"),
+          );
+        }
       }
       if let Some(h) = host
         .and_then(|raw| raw.split(',').next().map(|s| s.trim().to_string()))
@@ -543,17 +750,6 @@ fn convert_clash_proxy_to_node(obj: &Value) -> Option<SubscriptionNode> {
     .get("client-fingerprint")
     .or_else(|| obj.get("fingerprint"))
     .and_then(val_as_str);
-  let alpn: Vec<String> = obj
-    .get("alpn")
-    .and_then(|v| v.as_array())
-    .map(|arr| {
-      arr
-        .iter()
-        .filter_map(val_as_str)
-        .collect::<Vec<_>>()
-    })
-    .unwrap_or_default();
-
   let net = obj.get("network").and_then(val_as_str);
   let ws_opts = obj.get("ws-opts");
   let grpc_opts = obj.get("grpc-opts");
@@ -561,6 +757,31 @@ fn convert_clash_proxy_to_node(obj: &Value) -> Option<SubscriptionNode> {
   let http_opts = obj.get("http-opts");
   let httpupgrade_opts = obj.get("httpupgrade-opts");
 
+  let alpn: Vec<String> = obj
+    .get("alpn")
+    .map(normalize_alpn_value)
+    .unwrap_or_default();
+  let packet_encoding = obj
+    .get("packet-encoding")
+    .or_else(|| obj.get("packetEncoding"))
+    .and_then(val_as_str)
+    .and_then(|s| normalize_packet_encoding(&s));
+  let transport_host = ws_opts
+    .and_then(|w| w.get("headers"))
+    .and_then(|h| h.get("Host").or_else(|| h.get("host")))
+    .and_then(val_as_str)
+    .or_else(|| {
+      httpupgrade_opts
+        .and_then(|o| o.get("host"))
+        .and_then(val_as_str)
+    });
+  let unsupported_xhttp = matches!(net.as_deref(), Some("xhttp"));
+
+  let name = if unsupported_xhttp {
+    format!("{name} [不支持 xhttp 传输]")
+  } else {
+    name
+  };
   let transport = match net.as_deref() {
     Some("ws") => {
       let path = ws_opts.and_then(|w| w.get("path")).and_then(val_as_str);
@@ -676,7 +897,9 @@ fn convert_clash_proxy_to_node(obj: &Value) -> Option<SubscriptionNode> {
       let sni = obj
         .get("servername")
         .or_else(|| obj.get("sni"))
-        .and_then(val_as_str);
+        .and_then(val_as_str)
+        .or_else(|| first_host(transport_host.as_deref()))
+        .or_else(|| tls_enabled.then(|| server.clone()));
       let mut out = serde_json::Map::new();
       out.insert("type".to_string(), json!("vmess"));
       out.insert("server".to_string(), json!(server));
@@ -684,6 +907,7 @@ fn convert_clash_proxy_to_node(obj: &Value) -> Option<SubscriptionNode> {
       out.insert("uuid".to_string(), json!(uuid));
       out.insert("security".to_string(), json!(security));
       out.insert("alter_id".to_string(), json!(alter_id));
+      if let Some(pe) = packet_encoding { out.insert("packet_encoding".to_string(), json!(pe)); }
       if let Some(tls) = build_tls_object(tls_enabled, sni, skip_cert, alpn, fp, None, None) {
         out.insert("tls".to_string(), tls);
       }
@@ -702,7 +926,9 @@ fn convert_clash_proxy_to_node(obj: &Value) -> Option<SubscriptionNode> {
       let sni = obj
         .get("servername")
         .or_else(|| obj.get("sni"))
-        .and_then(val_as_str);
+        .and_then(val_as_str)
+        .or_else(|| first_host(transport_host.as_deref()))
+        .or_else(|| (tls_enabled || obj.get("reality-opts").is_some()).then(|| server.clone()));
       let reality = obj.get("reality-opts");
       let r_pk = reality.and_then(|r| r.get("public-key")).and_then(val_as_str);
       let r_sid = reality.and_then(|r| r.get("short-id")).and_then(val_as_str);
@@ -712,8 +938,11 @@ fn convert_clash_proxy_to_node(obj: &Value) -> Option<SubscriptionNode> {
       out.insert("server_port".to_string(), json!(port));
       out.insert("uuid".to_string(), json!(uuid));
       if let Some(fl) = flow {
-        out.insert("flow".to_string(), json!(fl));
+        if !matches!(net.as_deref(), Some("ws" | "grpc" | "http" | "h2" | "httpupgrade" | "xhttp")) {
+          out.insert("flow".to_string(), json!(fl));
+        }
       }
+      if let Some(pe) = packet_encoding { out.insert("packet_encoding".to_string(), json!(pe)); }
       if let Some(tls) = build_tls_object(tls_enabled || r_pk.is_some(), sni, skip_cert, alpn, fp, r_pk, r_sid) {
         out.insert("tls".to_string(), tls);
       }
@@ -728,6 +957,7 @@ fn convert_clash_proxy_to_node(obj: &Value) -> Option<SubscriptionNode> {
         .get("sni")
         .or_else(|| obj.get("servername"))
         .and_then(val_as_str)
+        .or_else(|| first_host(transport_host.as_deref()))
         .unwrap_or_else(|| server.clone());
       let mut out = serde_json::Map::new();
       out.insert("type".to_string(), json!("trojan"));
@@ -1072,6 +1302,11 @@ fn parse_uri_line(raw_line: &str) -> Option<SubscriptionNode> {
     })
     .unwrap_or_default();
 
+  let name = if matches!(q.get("type").map(String::as_str), Some("xhttp")) {
+    format!("{name} [不支持 xhttp 传输]")
+  } else {
+    name
+  };
   match scheme.as_str() {
     "vless" => {
       let uuid = percent_decode(parsed.username());
@@ -1096,8 +1331,20 @@ fn parse_uri_line(raw_line: &str) -> Option<SubscriptionNode> {
       out.insert("server_port".to_string(), json!(port));
       out.insert("uuid".to_string(), json!(uuid));
       if let Some(fl) = flow {
-        out.insert("flow".to_string(), json!(fl));
+        if !matches!(net, Some("ws" | "grpc" | "http" | "h2" | "httpupgrade" | "xhttp")) {
+          out.insert("flow".to_string(), json!(fl));
+        }
       }
+      if let Some(pe) = q
+        .get("packetencoding")
+        .or_else(|| q.get("packet-encoding"))
+        .and_then(|v| normalize_packet_encoding(v))
+      {
+        out.insert("packet_encoding".to_string(), json!(pe));
+      }
+      let sni = sni
+        .or_else(|| first_host(q.get("host").map(String::as_str)))
+        .or_else(|| tls_enabled.then(|| server.clone()));
       if let Some(tls) = build_tls_object(tls_enabled, sni, insecure, alpn, fp, r_pk, r_sid) {
         out.insert("tls".to_string(), tls);
       }
@@ -1123,7 +1370,8 @@ fn parse_uri_line(raw_line: &str) -> Option<SubscriptionNode> {
       out.insert("server".to_string(), json!(server));
       out.insert("server_port".to_string(), json!(port));
       out.insert("password".to_string(), json!(password));
-      if let Some(tls) = build_tls_object(true, sni.or_else(|| Some(server.clone())), insecure, alpn, fp, None, None) {
+      let sni = sni.or_else(|| first_host(q.get("host").map(String::as_str))).or_else(|| Some(server.clone()));
+      if let Some(tls) = build_tls_object(true, sni, insecure, alpn, fp, None, None) {
         out.insert("tls".to_string(), tls);
       }
       if let Some(t) = tr {
@@ -2905,6 +3153,9 @@ mod desktop_runtime {
   ) -> Result<(), String> {
     let _sync_guard = SYNC_LOCK.lock().await;
     SHUTDOWN_REQUESTED.store(false, Ordering::Relaxed);
+    super::set_allow_skip_cert_verify(
+      pools.iter().any(|p| p.allow_skip_cert_verify),
+    );
 
     let mut flat_items: Vec<(String, &SubscriptionNode, bool)> = Vec::new();
     for pool in pools {
@@ -2951,7 +3202,7 @@ mod desktop_runtime {
 
     let any_bypass = flat_items.iter().any(|(_, _, bypass)| *bypass)
       || relay_spec.as_ref().is_some_and(|r| r.bypass_tun);
-    let bypass_iface = if any_bypass {
+    let mut bypass_iface = if any_bypass {
       detect_physical_bypass_interface()
     } else {
       None
@@ -3006,6 +3257,14 @@ mod desktop_runtime {
     let mut next_skipped: HashMap<(String, String), String> = HashMap::new();
     if !active_items.is_empty() {
       let node_refs: Vec<&SubscriptionNode> = active_items.iter().map(|(_, n, _)| *n).collect();
+      if bypass_iface.is_some()
+        && check_nodes_subset(&rt_dir, &bin, &node_refs, bypass_iface.as_deref(), relay.enable_ipv6)
+          .is_err()
+        && check_nodes_subset(&rt_dir, &bin, &node_refs, None, relay.enable_ipv6).is_ok()
+      {
+        eprintln!("[sing-box] bypass TUN interface check failed, falling back to direct");
+        bypass_iface = None;
+      }
       if check_nodes_subset(&rt_dir, &bin, &node_refs, bypass_iface.as_deref(), relay.enable_ipv6)
         .is_err()
       {
@@ -3626,9 +3885,11 @@ mod desktop_runtime {
     app: &AppHandle,
     nodes: &[SubscriptionNode],
     bypass_tun: bool,
+    allow_skip_cert_verify: bool,
     enable_ipv6: bool,
     target_url: Option<&str>,
   ) -> Result<Vec<(String, String, Result<(u64, String), String>)>, String> {
+    super::set_allow_skip_cert_verify(allow_skip_cert_verify);
     let active: Vec<&SubscriptionNode> = nodes
       .iter()
       .filter(|n| n.enabled)
@@ -3682,6 +3943,18 @@ mod desktop_runtime {
               }
             }
           }
+        }
+      }
+    }
+    for (_, _, res) in &mut results {
+      if let Err(msg) = res {
+        let low = msg.to_ascii_lowercase();
+        if (low.contains("certificate") || low.contains("tls") || low.contains("x509"))
+          && !allow_skip_cert_verify
+        {
+          *msg = format!(
+            "{msg}（证书校验失败：如节点需 skip-cert-verify，请开启代理池内「允许跳过证书校验」开关后重试）"
+          );
         }
       }
     }
@@ -3774,6 +4047,41 @@ pub async fn probe_subscription_node_temp(
 #[cfg(all(test, desktop))]
 mod tests {
   use super::*;
+
+  #[test]
+  fn proxy_fixes_0922_sni_early_data_normalize() {
+    // URI: SNI falls back to host, early-data split, flow stripped on ws,
+    // packetEncoding kept, fingerprint normalized, ALPN string split.
+    let uri = "vless://11111111-2222-3333-4444-555555555555@1.2.3.4:443?security=tls&type=ws&host=cdn.example.com&path=%2Fws%3Fed%3D2048&flow=xtls-rprx-vision&packetEncoding=xudp&fp=randomized,chrome&alpn=h2,http%2F1.1&insecure=1#node";
+    let nodes = parse_subscription_content(uri).unwrap();
+    let ob = &nodes[0].outbound;
+    assert_eq!(ob["tls"]["server_name"], json!("cdn.example.com"));
+    assert_eq!(ob["transport"]["path"], json!("/ws"));
+    assert_eq!(ob["transport"]["max_early_data"], json!(2048));
+    assert_eq!(ob["transport"]["early_data_header_name"], json!("Sec-WebSocket-Protocol"));
+    assert!(ob.get("flow").is_none());
+    assert_eq!(ob["packet_encoding"], json!("xudp"));
+    assert_eq!(ob["tls"]["utls"]["fingerprint"], json!("chrome"));
+    assert_eq!(ob["tls"]["alpn"], json!(["h2", "http/1.1"]));
+    // skip-cert default off, on when explicitly allowed
+    set_allow_skip_cert_verify(false);
+    let mut cleaned = ob.as_object().unwrap().clone();
+    sanitize_singbox_outbound(&mut cleaned);
+    assert!(cleaned["tls"].get("insecure").is_none());
+    set_allow_skip_cert_verify(true);
+    let mut cleaned2 = ob.as_object().unwrap().clone();
+    sanitize_singbox_outbound(&mut cleaned2);
+    assert_eq!(cleaned2["tls"]["insecure"], json!(true));
+    set_allow_skip_cert_verify(false);
+    // Clash: ALPN string, packet-encoding, SNI fallback to ws Host
+    let yaml = "proxies:\n  - name: n1\n    type: vless\n    server: 5.6.7.8\n    port: 443\n    uuid: 11111111-2222-3333-4444-555555555555\n    tls: true\n    network: ws\n    packet-encoding: xudp\n    alpn: h2,http/1.1\n    client-fingerprint: random\n    ws-opts:\n      path: /p?ed=1024\n      headers:\n        Host: ws.example.com\n";
+    let nodes = parse_subscription_content(yaml).unwrap();
+    let ob = &nodes[0].outbound;
+    assert_eq!(ob["tls"]["server_name"], json!("ws.example.com"));
+    assert_eq!(ob["packet_encoding"], json!("xudp"));
+    assert_eq!(ob["tls"]["alpn"], json!(["h2", "http/1.1"]));
+    assert_eq!(ob["transport"]["max_early_data"], json!(1024));
+  }
 
   #[test]
   fn parse_clash_yaml_supports_all_major_protocols() {
@@ -4071,6 +4379,7 @@ default            192.168.1.1        UGScIg                en0
       subscription_updated_at_ms: None,
       bypass_tun: true,
       dynamic_rotating: false,
+      allow_skip_cert_verify: false,
       updated_at_ms: 0,
     };
     let relay_cfg = crate::storage::RelayProxyConfig {
@@ -4139,6 +4448,7 @@ default            192.168.1.1        UGScIg                en0
       timezone: None,
       bypass_tun: false,
       dynamic_rotating: false,
+      allow_skip_cert_verify: false,
       updated_at_ms: 0,
     };
     let acc = crate::storage::AccountRecord {
