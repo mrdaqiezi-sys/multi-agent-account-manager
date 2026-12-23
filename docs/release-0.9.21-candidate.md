@@ -65,3 +65,4 @@
 - 服务器真实连接：软件内填后端地址/令牌（令牌 AES-GCM 本机加密存储、不回显不进日志），真实调用 GET /api/status、GET /api/logs、POST /api/actions/{start,stop,restart}-service|reboot|shutdown（Bearer、不跟随重定向防令牌外泄、https/回环校验）；高风险二次确认+审计；失败如实报错不模拟。姚总需在软件内填其后端地址/令牌（后端需实现上述接口）。
 - 安卓小屏适配：群聊模式栏/调度台/服务器/代理池弹窗换行滚动不截断，透明返回箭头悬浮。
 - 三项中风险修复：①主密钥 Windows DPAPI 包装（绑本机用户会话）+ icacls ACL 仅本人、明文旧密钥自动迁移；Unix/Android 0600+应用沙盒+指纹锁（macOS 钥匙串为残留）。②扩展权限白名单按需：未声明默认拒绝、未知权限整扩展丢弃（ui.tabs/modal/settings/command-palette/unread/toast）。③skip-cert-verify 默认忽略仍校验证书，显式 MAAM_ALLOW_SKIP_CERT_VERIFY=1 才生效，UI 警告。另补 server_control_request 权限注册。
+- Windows 通知滞后修复：网页会话回复通知轮询 3.5–5s→0.8–1.5s，非活跃账号检查每 4 轮→每 2 轮（原最长约 20s 才通知）。

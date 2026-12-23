@@ -1944,7 +1944,7 @@ impl SessionManager {
           .filter(|(k, _)| !resolving_muse_accounts.contains(k))
           .collect();
         if targets.is_empty() {
-          tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+          tokio::time::sleep(std::time::Duration::from_secs(1)).await;
           continue;
         }
         let mut any_resolved = false;
@@ -2088,7 +2088,7 @@ impl SessionManager {
         let win_focused = mgr.main_window_focused.load(Ordering::SeqCst);
         let targets: Vec<(AccountKey, String, String, String)> = {
           let now = now_ms();
-          let slow_tick = tick_idx % 4 == 0;
+          let slow_tick = tick_idx % 2 == 0;
           let locked = mgr.inner.lock().await;
           let has_extra =
             !locked.desktop_extra_blocked && !locked.desktop_extra_webviews.is_empty();
@@ -2177,7 +2177,7 @@ impl SessionManager {
         }
 
         tick_idx = tick_idx.wrapping_add(1);
-        tokio::time::sleep(std::time::Duration::from_millis(if had_targets { 3500 } else { 5000 })).await;
+        tokio::time::sleep(std::time::Duration::from_millis(if had_targets { 800 } else { 1500 })).await;
       }
     });
   }
