@@ -582,6 +582,12 @@ type ModalMode =
       hiddenDraft: string[];
     }
   | { kind: "delete-group"; group: GroupChatRecord }
+  | {
+      kind: "kick-group-member";
+      group: GroupChatRecord;
+      member: AccountKey;
+      memberName: string;
+    }
   | { kind: "notes-mobile"; query: string }
   | {
       kind: "note-editor";
@@ -7306,7 +7312,9 @@ function renderDesktopDetailDrawer(
                 const ch = Array.from((meta.alias || "A").trim())[0] || "A";
                 const accRec = !isExternalProviderId(m.providerId) ? findAccountRecord(state, m) : undefined;
                 const mPresence = accRec ? resolveAccountPresence(state, accRec) : null;
+                const canKick = group.members.length > 1;
                 return `
+                  <div class="wx-drawer-grid-cell">
                   <button class="wx-drawer-grid-item" ${memberAttr} title="${escapeHtml(`${meta.alias} (${meta.providerShort})${role ? ` · ${role}` : ""}`)}" type="button">
                     ${(() => {
                       const av = resolveAccountAvatarUrl(accRec);
@@ -7317,6 +7325,8 @@ function renderDesktopDetailDrawer(
                     })()}
                     <span class="wx-drawer-grid-name">${escapeHtml(meta.alias)}</span>
                   </button>
+                  <button class="wx-drawer-kick-btn" data-kick-group-member="${escapeHtml(`${m.providerId}::${m.uuid}`)}" title="${canKick ? tHtml("剔除成员") : tHtml("群聊至少保留 1 名成员")}" aria-label="${tHtml("剔除成员")}: ${escapeHtml(meta.alias)}" type="button" ${canKick ? "" : "disabled"}>×</button>
+                  </div>
                 `;
               })
               .join("")}
@@ -9446,7 +9456,7 @@ async function setModal(
     document.querySelector<HTMLTextAreaElement>("#modal-group-context-input")?.focus();
   } else if (next.kind === "settings" && snapshot?.platform !== "windows") {
     document.querySelector<HTMLInputElement>("#modal-shortcut-input")?.focus();
-  } else if (next.kind === "remove" || next.kind === "delete-group") {
+  } else if (next.kind === "remove" || next.kind === "delete-group" || next.kind === "kick-group-member") {
     document.querySelector<HTMLButtonElement>("#modal-confirm-btn")?.focus();
   }
 }
@@ -13039,6 +13049,20 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           <div class="modal-footer">
             <button id="modal-cancel-btn" class="btn" type="button">${tHtml("取消")}</button>
             <button id="modal-confirm-btn" class="btn danger" type="button">${tHtml("确认删除")}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+  if (modal.kind === "kick-group-member") {
+    return `
+      <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
+        <div class="modal-card">
+          <div class="modal-title">${tHtml("剔除「{0}」", escapeHtml(modal.memberName))}</div>
+          <div class="modal-desc">${tHtml("将把该成员移出群聊「{0}」，之后不再参与群聊回复。成员账号与历史消息不受影响，可随时重新添加。", escapeHtml(modal.group.name))}</div>
+          <div class="modal-footer">
+            <button id="modal-cancel-btn" class="btn" type="button">${tHtml("取消")}</button>
+            <button id="modal-confirm-btn" class="btn danger" type="button">${tHtml("确认剔除")}</button>
           </div>
         </div>
       </div>
@@ -21166,6 +21190,29 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       state.groupChats.find((x) => x.id === state.activeGroupId) ??
       state.groupChats[0];
     if (g) await setModal({ kind: "delete-group", group: g });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>("[data-kick-group-member]").forEach((btn) => {
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const g =
+        state.groupChats.find((x) => x.id === state.activeGroupId) ??
+        state.groupChats[0];
+      const raw = btn.dataset.kickGroupMember ?? "";
+      const sep = raw.indexOf("::");
+      if (!g || sep <= 0 || g.members.length <= 1) return;
+      const member: AccountKey = {
+        providerId: raw.slice(0, sep) as ProviderId,
+        uuid: raw.slice(sep + 2),
+      };
+      if (!g.members.some((m) => sameAccountKey(m, member))) return;
+      await setModal({
+        kind: "kick-group-member",
+        group: g,
+        member,
+        memberName: resolveMemberMeta(state, member).alias,
+      });
+    });
   });
 
   document.querySelector("#drawer-ext-edit-btn")?.addEventListener("click", async () => {
@@ -30831,6 +30878,21 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     } else if (currentModal.kind === "delete-group") {
       await setModal({ kind: "none" });
       await callCommand("delete_group_chat", { groupId: currentModal.group.id });
+    } else if (currentModal.kind === "kick-group-member") {
+      const latest =
+        state.groupChats.find((x) => x.id === currentModal.group.id) ??
+        currentModal.group;
+      const remaining = latest.members.filter(
+        (m) => !sameAccountKey(m, currentModal.member)
+      );
+      await setModal({ kind: "none" });
+      if (remaining.length > 0 && remaining.length < latest.members.length) {
+        await callCommand("update_group_chat", {
+          groupId: latest.id,
+          name: latest.name,
+          members: remaining,
+        });
+      }
     } else if (currentModal.kind === "proxy-pool") {
       if (currentModal.saving) return;
       const lines = currentModal.proxiesDraft
