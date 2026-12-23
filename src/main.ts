@@ -32474,8 +32474,8 @@ async function bootstrap(): Promise<void> {
         }
       }
     }
-    if (p.kind !== "test" && p.onlyWhenBackground && isFocused && (viewingSameGroup || viewingSameDirect || viewingInFocusedExtPane)) {
-      return;
+    if (p.kind !== "test" && isFocused && (viewingSameGroup || viewingSameDirect || viewingInFocusedExtPane)) {
+      return; // current conversation do-not-disturb
     }
     if (p.playSound) {
       playReplyNotificationSound(p.kind === "test");

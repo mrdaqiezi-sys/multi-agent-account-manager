@@ -2303,11 +2303,12 @@ impl SessionManager {
     if !show_popup && !play_sound {
       return;
     }
-    if only_when_background
-      && cfg!(desktop)
-      && self.main_window_focused.load(Ordering::SeqCst)
-      && is_same_chat
-    {
+    // Current-conversation do-not-disturb: if the user is looking at this
+    // exact conversation in a focused window, never notify (popup, sound
+    // or unread) for it; other conversations still notify. This applies
+    // regardless of the only-when-background setting.
+    let _ = only_when_background;
+    if cfg!(desktop) && self.main_window_focused.load(Ordering::SeqCst) && is_same_chat {
       return;
     }
 
