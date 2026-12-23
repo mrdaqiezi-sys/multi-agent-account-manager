@@ -250,7 +250,21 @@ fn extract_uri_password(parsed: &Url) -> String {
   }
 }
 
+pub(crate) fn allow_skip_cert_verify() -> bool {
+  // Explicit opt-in only: subscription-provided skip-cert-verify/insecure
+  // is ignored by default; user must set MAAM_ALLOW_SKIP_CERT_VERIFY=1
+  // (UI shows a warning and requires explicit enable before saving nodes).
+  std::env::var("MAAM_ALLOW_SKIP_CERT_VERIFY").is_ok_and(|v| v == "1")
+}
+
 pub(crate) fn sanitize_singbox_outbound(ob: &mut serde_json::Map<String, Value>) {
+  if !allow_skip_cert_verify() {
+    if let Some(tls) = ob.get_mut("tls").and_then(|v| v.as_object_mut()) {
+      if tls.remove("insecure").is_some() {
+        eprintln!("[proxy] skip-cert-verify ignored (not explicitly enabled)");
+      }
+    }
+  }
   ob.remove("detour");
   ob.remove("bind_interface");
   ob.remove("routing_mark");

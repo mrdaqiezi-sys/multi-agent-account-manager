@@ -13269,7 +13269,8 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                               }
                             </div>
                           `
-                          : `<div class="modal-hint">${tHtml("支持 vmess / vless / ss / trojan / hysteria2 / tuic / anytls。仅监听本机随机端口供绑定账号使用，不改系统代理。")}</div>`
+                          : `<div class="modal-hint">${tHtml("支持 vmess / vless / ss / trojan / hysteria2 / tuic / anytls。仅监听本机随机端口供绑定账号使用，不改系统代理。")}</div>`}
+                      ${ppModal.subNodes.some((n) => Boolean((n.outbound as { tls?: { insecure?: boolean } } | null)?.tls?.insecure)) ? `<div class="update-error-box" role="alert">${tHtml("警告：部分节点要求 skip-cert-verify（跳过证书校验）。默认已忽略、仍校验证书；仅在你显式开启环境变量 MAAM_ALLOW_SKIP_CERT_VERIFY=1 后才生效。")}</div>` : ""}
                       }
                     `
                     : `

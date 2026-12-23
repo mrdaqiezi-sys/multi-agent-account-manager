@@ -172,11 +172,88 @@ fn database_has_encrypted_rows(directory: &Path) -> DbResult<bool> {
   Ok(false)
 }
 
+
+/// Windows: wrap the master key with DPAPI (bound to the Windows user,
+/// unlockable only in that user session; combine with Windows Hello /
+/// fingerprint sign-in at OS level) and lock the file ACL to the owner.
+/// Non-Windows: 0600 file in 0700 app-private dir (Android: app sandbox +
+/// biometric app lock). Plaintext hex key files are migrated in place.
+#[cfg(windows)]
+mod win_key {
+  use std::ffi::c_void;
+  #[repr(C)]
+  struct Blob { cb_data: u32, pb_data: *mut u8 }
+  #[link(name = "crypt32")]
+  extern "system" {
+    fn CryptProtectData(p_in: *const Blob, desc: *const u16, entropy: *const Blob,
+      reserved: *mut c_void, prompt: *mut c_void, flags: u32, p_out: *mut Blob) -> i32;
+    fn CryptUnprotectData(p_in: *const Blob, desc: *mut *mut u16, entropy: *const Blob,
+      reserved: *mut c_void, prompt: *mut c_void, flags: u32, p_out: *mut Blob) -> i32;
+  }
+  #[link(name = "kernel32")]
+  extern "system" { fn LocalFree(h: *mut c_void) -> *mut c_void; }
+  pub fn protect(data: &[u8]) -> Option<Vec<u8>> {
+    let input = Blob { cb_data: data.len() as u32, pb_data: data.as_ptr() as *mut u8 };
+    let mut out = Blob { cb_data: 0, pb_data: std::ptr::null_mut() };
+    let ok = unsafe { CryptProtectData(&input, std::ptr::null(), std::ptr::null(),
+      std::ptr::null_mut(), std::ptr::null_mut(), 0x1, &mut out) };
+    if ok == 0 || out.pb_data.is_null() { return None; }
+    let v = unsafe { std::slice::from_raw_parts(out.pb_data, out.cb_data as usize).to_vec() };
+    unsafe { LocalFree(out.pb_data as *mut c_void) };
+    Some(v)
+  }
+  pub fn unprotect(data: &[u8]) -> Option<Vec<u8>> {
+    let input = Blob { cb_data: data.len() as u32, pb_data: data.as_ptr() as *mut u8 };
+    let mut out = Blob { cb_data: 0, pb_data: std::ptr::null_mut() };
+    let ok = unsafe { CryptUnprotectData(&input, std::ptr::null_mut(), std::ptr::null(),
+      std::ptr::null_mut(), std::ptr::null_mut(), 0x1, &mut out) };
+    if ok == 0 || out.pb_data.is_null() { return None; }
+    let v = unsafe { std::slice::from_raw_parts(out.pb_data, out.cb_data as usize).to_vec() };
+    unsafe { LocalFree(out.pb_data as *mut c_void) };
+    Some(v)
+  }
+  pub fn restrict_acl(path: &std::path::Path) {
+    if let Ok(user) = std::env::var("USERNAME") {
+      let _ = std::process::Command::new("icacls")
+        .arg(path).arg("/inheritance:r").arg("/grant:r").arg(format!("{user}:F"))
+        .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    }
+  }
+}
+
+fn write_master_key_file(key_path: &Path, key: &[u8; 32]) -> DbResult<()> {
+  #[cfg(windows)]
+  {
+    if let Some(wrapped) = win_key::protect(key) {
+      let body = format!("dpapi:v1:{}", base64::engine::general_purpose::STANDARD.encode(wrapped));
+      fs::write(key_path, body)?;
+      win_key::restrict_acl(key_path);
+      return Ok(());
+    }
+  }
+  let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+  fs::write(key_path, hex)?;
+  restrict_permissions(key_path, 0o600);
+  Ok(())
+}
+
 fn load_or_create_master_key(directory: &Path) -> DbResult<PayloadCipher> {
   let key_path = directory.join("accounts.key");
   if key_path.try_exists()? {
     let raw = fs::read_to_string(&key_path)?;
-    let hex = raw.trim();
+    let trimmed = raw.trim();
+    #[cfg(windows)]
+    if let Some(encoded) = trimmed.strip_prefix("dpapi:v1:") {
+      let wrapped = base64::engine::general_purpose::STANDARD.decode(encoded)
+        .map_err(|_| "本地主密钥文件损坏，已停止写入")?;
+      let plain = win_key::unprotect(&wrapped)
+        .ok_or("DPAPI 解密主密钥失败（非本机用户会话），已停止写入")?;
+      if plain.len() != 32 { return Err("本地主密钥文件损坏，已停止写入".into()); }
+      let mut key = [0u8; 32]; key.copy_from_slice(&plain);
+      win_key::restrict_acl(&key_path);
+      return Ok(PayloadCipher { key });
+    }
+    let hex = trimmed;
     if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
       return Err("本地主密钥文件损坏，已停止写入".into());
     }
@@ -186,6 +263,8 @@ fn load_or_create_master_key(directory: &Path) -> DbResult<PayloadCipher> {
         .map_err(|_| "本地主密钥文件损坏，已停止写入")?;
     }
     restrict_permissions(&key_path, 0o600);
+    #[cfg(windows)]
+    { let _ = write_master_key_file(&key_path, &key); }
     return Ok(PayloadCipher { key });
   }
   if directory.join("accounts.db").try_exists()? && database_has_encrypted_rows(directory)? {
@@ -196,18 +275,7 @@ fn load_or_create_master_key(directory: &Path) -> DbResult<PayloadCipher> {
   }
   let mut key = [0u8; 32];
   OsRng.fill_bytes(&mut key);
-  let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
-  let mut options = fs::OpenOptions::new();
-  options.write(true).create_new(true);
-  #[cfg(unix)]
-  {
-    use std::os::unix::fs::OpenOptionsExt;
-    options.mode(0o600);
-  }
-  let mut file = options.open(&key_path)?;
-  file.write_all(hex.as_bytes())?;
-  file.sync_all()?;
-  restrict_permissions(&key_path, 0o600);
+  write_master_key_file(&key_path, &key)?;
   Ok(PayloadCipher { key })
 }
 

@@ -20,6 +20,7 @@
     "allow-test-account-proxy",
     "allow-update-relay-proxy-settings",
     "allow-fetch-subscription-nodes",
+    "allow-server-control-request",
     "allow-check-accounts-proxy-health",
     "allow-save-proxy-pool",
     "allow-rotate-account-proxy-session",

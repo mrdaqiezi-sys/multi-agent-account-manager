@@ -71,8 +71,16 @@ export interface DesktopExtensionCommandItem {
   payload?: string;
 }
 
+export const EXTENSION_PERMISSION_WHITELIST = [
+  "ui.tabs", "ui.modal", "ui.settings", "ui.command-palette",
+  "unread.read", "unread.clear", "toast",
+] as const;
+export type ExtensionPermission = (typeof EXTENSION_PERMISSION_WHITELIST)[number];
+
 export interface DesktopExtension {
   id: string;
+  /** On-demand permissions; undeclared = denied. Unknown values drop the extension. */
+  permissions?: ExtensionPermission[];
   preservedInputIds?: string[];
   desktopTabs?: DesktopExtensionTab[];
   init?(host: DesktopExtensionHost): void;
@@ -105,15 +113,28 @@ const localModules = import.meta.glob<LocalExtensionModule>("./local/index.ts", 
 });
 
 const loadedExtensions: DesktopExtension[] = [];
+const whitelist = new Set<string>(EXTENSION_PERMISSION_WHITELIST);
+function acceptExtension(ext: DesktopExtension): void {
+  const perms = ext.permissions ?? [];
+  const unknown = perms.filter((x) => !whitelist.has(x));
+  if (!ext.id || unknown.length > 0) {
+    console.warn(`[extensions] dropped extension ${ext.id || "(no id)"}: unknown permission(s) ${unknown.join(",")}`);
+    return;
+  }
+  // Capabilities without a declared permission are stripped (default deny).
+  if (!perms.includes("ui.tabs")) ext.desktopTabs = undefined;
+  if (!perms.includes("ui.modal")) { ext.renderModal = undefined; ext.isModalOpen = undefined; ext.closeModal = undefined; }
+  if (!perms.includes("ui.settings")) ext.renderSettingsSection = undefined;
+  if (!perms.includes("ui.command-palette")) { ext.commandPaletteItems = undefined; ext.handleCommandAction = undefined; }
+  loadedExtensions.push(ext);
+}
+export function extensionHasPermission(ext: DesktopExtension, perm: ExtensionPermission): boolean {
+  return (ext.permissions ?? []).includes(perm);
+}
 for (const mod of Object.values(localModules)) {
-  if (Array.isArray(mod.extensions)) {
-    loadedExtensions.push(...mod.extensions);
-  }
-  if (Array.isArray(mod.default)) {
-    loadedExtensions.push(...mod.default);
-  } else if (mod.default) {
-    loadedExtensions.push(mod.default);
-  }
+  if (Array.isArray(mod.extensions)) mod.extensions.forEach(acceptExtension);
+  if (Array.isArray(mod.default)) mod.default.forEach(acceptExtension);
+  else if (mod.default) acceptExtension(mod.default);
 }
 
 export function getDesktopExtensions(): readonly DesktopExtension[] {
