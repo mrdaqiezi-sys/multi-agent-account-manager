@@ -92,6 +92,11 @@ if (typeof window !== "undefined") {
 }
 import "./styles.css";
 import {
+  deleteMryAccount, loadDispatchTasks, loadMryAccount, loadMrySession, loadMrySyncState,
+  loginMryAccount, logoutMryAccount, recordMrySync, registerMryAccount, saveDispatchTasks,
+  type DispatchTaskStatus,
+} from "./mry_account";
+import {
   attachLiquidLens,
   animateModalMorphClose,
   animateModalMorphOpen,
@@ -838,6 +843,24 @@ type ModalMode =
   | {
       kind: "command-palette";
       query: string;
+    }
+  | {
+      kind: "mry-account";
+      authTab: "login" | "register";
+      username: string;
+      password: string;
+      confirmPassword: string;
+      backupPass: string;
+      importJson: string;
+      busy: boolean;
+      syncBusy: boolean;
+      error?: string;
+      hint?: string;
+    }
+  | {
+      kind: "dispatch";
+      newTitle: string;
+      newAssignee: string;
     }
   | {
       kind: "account";
@@ -5882,7 +5905,7 @@ function renderDesktopLeftRail(state: ManagerSnapshot): string {
     return {
       hasAlert: Boolean(p.hasUnread || p.hasAlert || (p.id === "all" && unreadTotal > 0)),
       html: `
-        <button class="wx-rail-btn ${active ? "active" : ""} ${unsupported ? "is-unsupported" : ""}" data-chat-filter="${escapeHtml(p.id)}" title="${escapeHtml(tip)}" type="button" ${unsupported ? `disabled aria-disabled="true"` : ""}>
+        <button class="wx-rail-btn ${active ? "active" : ""} ${unsupported ? "is-unsupported" : ""}" data-chat-filter="${escapeHtml(p.id)}" data-rail-id="${escapeHtml(p.id)}" ${p.id !== "all" && !unsupported ? `draggable="true"` : ""} title="${escapeHtml(p.id === "all" ? tip : tip + " · " + t("拖拽排序"))}" type="button" ${unsupported ? `disabled aria-disabled="true"` : ""}>
           <span class="wx-rail-icon">${iconInner}</span>
         </button>
       `,
@@ -6114,6 +6137,7 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
           <button class="lg-topbar-chip ${desktopTab === "contacts" ? "active" : ""}" data-desktop-tab="contacts" type="button">${tHtml("通讯录")}</button>
           <button class="lg-topbar-chip ${desktopTab === "pools" ? "active" : ""}" data-desktop-tab="pools" type="button">${tHtml("代理池")}</button>
           <button class="lg-topbar-chip ${desktopTab === "notes" ? "active" : ""}" data-desktop-tab="notes" type="button">${tHtml("笔记本")}</button>
+          <button id="open-dispatch-btn" class="lg-topbar-chip ${modal.kind === "dispatch" ? "active" : ""}" type="button" title="${tHtml("AI 调度台：席位 / 任务 / 进度")}">${tHtml("调度台")}</button>
           ${extTabsHtml}
           ${renderSponsorsTopbarChip()}
           ${renderWelfareTopbarChip()}
@@ -6155,7 +6179,11 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
           const isPro = isEffectiveAccountPro(state);
           const showProUi = shouldShowProAccountUi(state);
           if (!loggedIn) {
-            return `<button id="open-account-btn" class="glass-account-pill" title="${tHtml("登录或注册叠号账号")}" type="button"><span class="glass-account-icon">${ICON_ME}</span><span>${tHtml("登录")}</span></button>`;
+            const mry = loadMrySession();
+            if (mry) {
+              return `<button id="open-account-btn" class="glass-account-pill is-logged-in" title="${tHtml("Mr.Y Labs 账号：{0}（本机账号）", mry.username)}" type="button"><span class="glass-account-avatar">${escapeHtml(mry.username[0].toUpperCase())}</span><span class="glass-account-name">${escapeHtml(mry.username)}</span></button>`;
+            }
+            return `<button id="open-account-btn" class="glass-account-pill" title="${tHtml("登录或注册 Mr.Y Labs 账号")}" type="button"><span class="glass-account-icon">${ICON_ME}</span><span>${tHtml("登录")}</span></button>`;
           }
           return `<button id="open-account-btn" class="glass-account-pill is-logged-in" title="${tHtml("管理叠号账号：{0}", acctName)}" type="button"><span class="glass-account-avatar">${escapeHtml(initial)}</span><span class="glass-account-name">${escapeHtml(acctName)}</span>${showProUi && isPro ? `<span class="account-pro-badge">PRO</span>` : ""}</button>`;
         })()}
@@ -6322,7 +6350,7 @@ function renderChatPlatformFilterBar(state: ManagerSnapshot, variant: "desktop" 
               : !active && !unsupported && p.hasAlert
                 ? `<span class="wx-filter-dot alert"></span>`
                 : "";
-          return `<button class="wx-chat-filter-pill ${active ? "active" : ""} ${unsupported ? "is-unsupported" : ""}" data-chat-filter="${escapeHtml(p.id)}" role="tab" aria-selected="${active}" type="button" ${unsupported ? `disabled aria-disabled="true" title="${tHtml("暂未支持")}"` : ""}>${escapeHtml(p.label)}${dotHtml}</button>`;
+          return `<button class="wx-chat-filter-pill ${active ? "active" : ""} ${unsupported ? "is-unsupported" : ""}" data-chat-filter="${escapeHtml(p.id)}" data-rail-id="${escapeHtml(p.id)}" ${p.id !== "all" && !unsupported ? `draggable="true"` : ""} role="tab" aria-selected="${active}" type="button" ${unsupported ? `disabled aria-disabled="true" title="${tHtml("暂未支持")}"` : ""}>${escapeHtml(p.label)}${dotHtml}</button>`;
         })
         .join("")}
       <button id="chat-filter-config-btn" class="wx-chat-filter-config-btn" type="button" title="${tHtml("自定义显示与排序")}" aria-label="${tHtml("自定义显示与排序")}">${ICON_SETTINGS}</button>
@@ -9039,8 +9067,19 @@ function restoreScrollPosition(): void {
   }
 }
 
+// v0.9.14 anti-jank: render() rebuilds the whole DOM (innerHTML) and
+// rebinds every listener + liquid-glass lens, so bursts of calls (streaming
+// tokens, presence/quota ticks, resize) used to stack full rebuilds on the
+// main thread and freeze the rail/group UI. Coalesce bursts into one frame.
+let renderFrameQueued = false;
+let railDragSuppressClickUntilMs = 0;
 function rerenderPreservingScroll(): void {
-  render();
+  if (renderFrameQueued) return;
+  renderFrameQueued = true;
+  requestAnimationFrame(() => {
+    renderFrameQueued = false;
+    render();
+  });
 }
 
 function formatBytes(bytes: number): string {
@@ -13932,6 +13971,155 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       </div>
     `;
   }
+  if (modal.kind === "dispatch") {
+    const tasks = loadDispatchTasks();
+    const seats = state.accounts.map((a) => {
+      const prov = state.providers.find((x) => x.id === a.providerId);
+      const presence = resolveAccountPresence(state, a);
+      return {
+        label: `${localizeAccountAlias(a.alias)} · ${prov ? localizeProviderShortName(prov) : a.providerId}`,
+        state: presence.state,
+        stateLabel: presence.label,
+      };
+    });
+    const extSeats = (state.externalAgents ?? []).map((e) => ({
+      label: `${e.name} · API/CLI`,
+      state: "online" as const,
+      stateLabel: t("可用"),
+    }));
+    const allSeats = [...seats, ...extSeats];
+    const onlineCount = allSeats.filter((x) => x.state === "online").length;
+    const avg = tasks.length ? Math.round(tasks.reduce((n, x) => n + x.progress, 0) / tasks.length) : 0;
+    const statusLabel: Record<DispatchTaskStatus, string> = {
+      todo: t("待办"), doing: t("进行中"), review: t("待验收"), done: t("已完成"), blocked: t("阻塞"),
+    };
+    const fmtTime = (ms: number) => new Date(ms).toLocaleString();
+    return `
+      <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
+        <div class="modal-card dispatch-card">
+          <div class="modal-title">${tHtml("AI 调度台")}</div>
+          <div class="modal-desc">${tHtml("席位 {0}/{1} 在线 · 任务 {2} 个 · 平均进度 {3}%（本机持久化）", onlineCount, allSeats.length, tasks.length, avg)}</div>
+          <div class="dispatch-progress-track"><div class="dispatch-progress-fill" style="width:${avg}%"></div></div>
+          <div class="account-section-title">${tHtml("席位")}</div>
+          <div class="dispatch-seats">
+            ${allSeats.length ? allSeats.map((x) => `<span class="dispatch-seat is-${escapeHtml(String(x.state))}"><span class="dispatch-dot"></span>${escapeHtml(x.label)}<em>${escapeHtml(x.stateLabel)}</em></span>`).join("") : `<span class="modal-hint">${tHtml("暂无账号席位，先在左侧添加平台账号")}</span>`}
+          </div>
+          <div class="account-section-title">${tHtml("任务")}</div>
+          <div class="dispatch-new-row">
+            <input id="dispatch-new-title" class="modal-input" maxlength="120" placeholder="${tHtml("新任务标题")}" value="${escapeHtml(modal.newTitle)}" />
+            <input id="dispatch-new-assignee" class="modal-input" maxlength="40" placeholder="${tHtml("负责人/席位")}" value="${escapeHtml(modal.newAssignee)}" />
+            <button id="dispatch-add-btn" class="btn primary" type="button">${tHtml("新建")}</button>
+          </div>
+          <div class="dispatch-task-list">
+            ${tasks.length ? tasks.map((task) => `
+              <div class="dispatch-task is-${task.status}">
+                <div class="dispatch-task-head">
+                  <strong>${escapeHtml(task.title)}</strong>
+                  <span class="dispatch-task-meta">${escapeHtml(task.assignee || t("未指派"))} · ${tHtml("更新于 {0}", fmtTime(task.updatedAtMs))}</span>
+                  <button class="mini-btn danger" data-dispatch-del="${escapeHtml(task.id)}" type="button">${tHtml("删除")}</button>
+                </div>
+                <div class="dispatch-task-controls">
+                  <select class="modal-input dispatch-status" data-dispatch-status="${escapeHtml(task.id)}">
+                    ${(Object.keys(statusLabel) as DispatchTaskStatus[]).map((st) => `<option value="${st}" ${task.status === st ? "selected" : ""}>${escapeHtml(statusLabel[st])}</option>`).join("")}
+                  </select>
+                  <input type="range" min="0" max="100" step="5" value="${task.progress}" data-dispatch-progress="${escapeHtml(task.id)}" aria-label="${tHtml("进度百分比")}" />
+                  <span class="dispatch-pct">${task.progress}%</span>
+                </div>
+                <div class="dispatch-progress-track"><div class="dispatch-progress-fill" style="width:${task.progress}%"></div></div>
+              </div>`).join("") : `<div class="modal-hint">${tHtml("暂无任务，在上方新建")}</div>`}
+          </div>
+          <div class="modal-footer"><button id="modal-cancel-btn" class="btn primary" type="button">${tHtml("关闭")}</button></div>
+        </div>
+      </div>`;
+  }
+  if (modal.kind === "mry-account") {
+    const m = modal;
+    const session = loadMrySession();
+    const acct = loadMryAccount();
+    const syncSt = loadMrySyncState();
+    const w = state.settings.webdav;
+    const channel = w?.provider === "self_hosted" && w.url?.trim() && w.authToken
+      ? "self_hosted"
+      : w?.provider === "webdav" && w.url?.trim() && w.autoSyncEnabled
+        ? "webdav"
+        : "";
+    const channelLabel = channel === "self_hosted"
+      ? t("已配置自建实时同步（{0}）", w?.url || "")
+      : channel === "webdav"
+        ? t("已配置 WebDAV 自动同步（{0}）", w?.url || "")
+        : t("未配置云同步通道：不会假装云同步，可用下方加密备份导出/导入，或到同步设置配置自建/WebDAV");
+    if (!session) {
+      const isReg = m.authTab === "register" || !acct;
+      return `
+        <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
+          <div class="modal-card account-modal-card">
+            <div class="account-modal-head">
+              ${renderAppLogoSvg("account-modal-logo")}
+              <div class="account-modal-head-meta">
+                <div class="modal-title">${tHtml(isReg ? "注册 Mr.Y Labs 账号" : "登录 Mr.Y Labs")}</div>
+                <div class="modal-desc">${tHtml("本机应用账号：首次注册时由你设置密码，仅以加盐哈希保存在本机，不存明文、不经聊天传输。官方云服务器未配置，此账号不等于云端账号。")}</div>
+              </div>
+            </div>
+            <div class="account-auth-tabs" role="tablist">
+              <button class="account-auth-tab ${!isReg ? "active" : ""}" data-mry-auth-tab="login" type="button" ${m.busy ? "disabled" : ""}>${tHtml("账号登录")}</button>
+              <button class="account-auth-tab ${isReg ? "active" : ""}" data-mry-auth-tab="register" type="button" ${m.busy ? "disabled" : ""}>${tHtml("注册新账号")}</button>
+            </div>
+            <div class="account-form-grid">
+              <label class="modal-field"><span>${tHtml("用户名")}</span>
+                <input id="mry-username-input" class="modal-input" maxlength="64" autocomplete="username" autocapitalize="none" placeholder="${tHtml("3~64 位字母、数字或 . _ - @")}" value="${escapeHtml(m.username)}" ${m.busy ? "disabled" : ""} /></label>
+              <label class="modal-field"><span>${tHtml("密码")}</span>
+                <input id="mry-password-input" class="modal-input" type="password" maxlength="256" autocomplete="${isReg ? "new-password" : "current-password"}" placeholder="${tHtml("至少 8 位")}" value="${escapeHtml(m.password)}" ${m.busy ? "disabled" : ""} /></label>
+              ${isReg ? `<label class="modal-field"><span>${tHtml("确认密码")}</span>
+                <input id="mry-confirm-input" class="modal-input" type="password" maxlength="256" autocomplete="new-password" placeholder="${tHtml("再次输入密码")}" value="${escapeHtml(m.confirmPassword)}" ${m.busy ? "disabled" : ""} /></label>` : ""}
+            </div>
+            ${m.hint ? `<div class="update-hint-box">${escapeHtml(m.hint)}</div>` : ""}
+            ${m.error ? `<div class="update-error-box" role="alert">${escapeHtml(m.error)}</div>` : ""}
+            <div class="modal-footer">
+              <button id="modal-cancel-btn" class="btn" type="button" ${m.busy ? "disabled" : ""}>${tHtml("取消")}</button>
+              <button id="mry-auth-submit-btn" class="btn primary" type="button" ${m.busy ? "disabled" : ""}>${m.busy ? tHtml("处理中...") : tHtml(isReg ? "注册并登录" : "立即登录")}</button>
+            </div>
+          </div>
+        </div>`;
+    }
+    return `
+      <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
+        <div class="modal-card account-modal-card">
+          <div class="account-profile-banner">
+            <div class="account-banner-avatar">${escapeHtml(session.username[0].toUpperCase())}</div>
+            <div class="account-banner-main">
+              <div class="account-banner-title-row"><span class="account-banner-name">${escapeHtml(session.username)}</span><span class="account-pro-badge is-free">Mr.Y Labs</span></div>
+              <div class="account-banner-sub">${tHtml("本机账号 · 登录于 {0}", new Date(session.loggedInAtMs).toLocaleString())}</div>
+            </div>
+          </div>
+          <div class="account-panel-section">
+            <div class="account-section-head"><span class="account-section-title">${tHtml("数据同步")}</span>
+              <button id="mry-open-sync-btn" class="mini-btn primary-text" type="button">${tHtml("同步设置")}</button></div>
+            <div class="account-section-sub">${escapeHtml(channelLabel)}</div>
+            <div class="account-section-sub">${syncSt.lastSyncAtMs ? tHtml("上次同步：{0} · {1} · {2}", new Date(syncSt.lastSyncAtMs).toLocaleString(), syncSt.lastSyncChannel, syncSt.lastSyncNote) : tHtml("尚无同步记录。同步范围：平台账号与登录态、群聊与配置（以同步设置为准）。")}</div>
+            ${channel ? `<button id="mry-sync-now-btn" class="btn primary" type="button" ${m.syncBusy ? "disabled" : ""}>${m.syncBusy ? tHtml("同步中...") : tHtml("立即同步（已配置通道）")}</button>` : ""}
+          </div>
+          <div class="account-panel-section">
+            <div class="account-section-head"><span class="account-section-title">${tHtml("本地加密备份")}</span></div>
+            <div class="account-section-sub">${tHtml("导出为加密 .maam 备份（账号/登录态/配置），导入可恢复。备份口令独立设置，请妥善保存，丢失无法解密。")}</div>
+            <label class="modal-field"><span>${tHtml("备份口令（导出/导入共用）")}</span>
+              <input id="mry-backup-pass-input" class="modal-input" type="password" maxlength="256" autocomplete="off" placeholder="${tHtml("至少 6 位，建议与账号密码不同")}" value="${escapeHtml(m.backupPass)}" /></label>
+            <div class="dispatch-new-row">
+              <button id="mry-export-btn" class="btn" type="button" ${m.syncBusy ? "disabled" : ""}>${tHtml("导出加密备份")}</button>
+              <button id="mry-import-btn" class="btn" type="button" ${m.syncBusy ? "disabled" : ""}>${tHtml("导入下方备份")}</button>
+            </div>
+            <label class="modal-field"><span>${tHtml("导入：粘贴 .maam 备份内容")}</span>
+              <textarea id="mry-import-json-input" class="modal-input" rows="3" placeholder="${tHtml("粘贴备份文件内容")}" >${escapeHtml(m.importJson)}</textarea></label>
+          </div>
+          ${m.hint ? `<div class="update-hint-box">${escapeHtml(m.hint)}</div>` : ""}
+          ${m.error ? `<div class="update-error-box" role="alert">${escapeHtml(m.error)}</div>` : ""}
+          <div class="modal-footer">
+            <button id="mry-delete-btn" class="btn danger" type="button">${tHtml("注销本机账号")}</button>
+            <button id="mry-logout-btn" class="btn" type="button">${tHtml("退出登录")}</button>
+            <button id="modal-cancel-btn" class="btn primary" type="button">${tHtml("关闭")}</button>
+          </div>
+        </div>
+      </div>`;
+  }
   if (modal.kind === "account") {
     const aModal = modal;
     const acct = state.cloudAccount;
@@ -18527,6 +18715,13 @@ function render(): void {
     "pool-sub-filter-input",
     "cmd-palette-input",
     "account-username-input",
+    "mry-username-input",
+    "mry-password-input",
+    "mry-confirm-input",
+    "mry-backup-pass-input",
+    "mry-import-json-input",
+    "dispatch-new-title",
+    "dispatch-new-assignee",
     "account-password-input",
     "account-password-confirm-input",
     "account-invite-input",
@@ -19397,6 +19592,17 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   const openAccountModal = async () => {
     if (modal.kind !== "none") return;
     const acct = snapshot?.cloudAccount;
+    if (!acct?.loggedIn && !snapshot?.officialServerUrl?.trim()) {
+      const session = loadMrySession();
+      await setModal({
+        kind: "mry-account",
+        authTab: loadMryAccount() ? "login" : "register",
+        username: session?.username || loadMryAccount()?.username || "",
+        password: "", confirmPassword: "", backupPass: "", importJson: "",
+        busy: false, syncBusy: false,
+      });
+      return;
+    }
     const loggedIn = Boolean(acct?.loggedIn);
     const defaultUrl =
       acct?.serverUrl?.trim() ||
@@ -19889,6 +20095,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelectorAll<HTMLElement>("[data-chat-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
+      if (Date.now() < railDragSuppressClickUntilMs) return;
       const next = btn.dataset.chatFilter;
       if (!next || isUnsupportedProviderId(next, snapshot)) return;
       const isDesktop = Boolean(snapshot && !isMobilePlatform(snapshot.platform));
@@ -20068,9 +20275,11 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   });
 
   const desktopSearchInput = document.querySelector<HTMLInputElement>("#desktop-search-input");
+  let desktopSearchDebounce: number | null = null;
   desktopSearchInput?.addEventListener("input", () => {
     desktopSearchQuery = desktopSearchInput.value;
-    rerenderPreservingScroll();
+    if (desktopSearchDebounce !== null) window.clearTimeout(desktopSearchDebounce);
+    desktopSearchDebounce = window.setTimeout(() => rerenderPreservingScroll(), 120);
   });
 
   document.querySelector("#desktop-search-clear")?.addEventListener("click", () => {
@@ -23105,6 +23314,234 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector("#sync-btn")?.addEventListener("click", () => {
     void openSyncModal();
   });
+
+  // ---- v0.9.14 rail drag-reorder (platform icons, persisted order) ----
+  {
+    let dragId: string | null = null;
+    document.querySelectorAll<HTMLElement>("[data-rail-id][draggable='true']").forEach((el) => {
+      el.addEventListener("dragstart", (ev) => {
+        dragId = el.dataset.railId || null;
+        el.classList.add("is-dragging");
+        try { ev.dataTransfer?.setData("text/plain", dragId || ""); if (ev.dataTransfer) ev.dataTransfer.effectAllowed = "move"; } catch { /* ignore */ }
+      });
+      el.addEventListener("dragend", () => {
+        el.classList.remove("is-dragging");
+        document.querySelectorAll(".rail-drop-target").forEach((n) => n.classList.remove("rail-drop-target"));
+        railDragSuppressClickUntilMs = Date.now() + 250;
+        dragId = null;
+      });
+      el.addEventListener("dragover", (ev) => {
+        if (!dragId || dragId === el.dataset.railId) return;
+        ev.preventDefault();
+        el.classList.add("rail-drop-target");
+      });
+      el.addEventListener("dragleave", () => el.classList.remove("rail-drop-target"));
+      el.addEventListener("drop", (ev) => {
+        ev.preventDefault();
+        el.classList.remove("rail-drop-target");
+        const targetId = el.dataset.railId;
+        const sourceId = dragId || (() => { try { return ev.dataTransfer?.getData("text/plain") || null; } catch { return null; } })();
+        if (!sourceId || !targetId || sourceId === targetId || !snapshot) return;
+        const order = buildAllChatPlatformFilterPills(snapshot).filter((p) => p.id !== "all").map((p) => p.id);
+        const from = order.indexOf(sourceId);
+        const to = order.indexOf(targetId);
+        if (from < 0 || to < 0) return;
+        order.splice(from, 1);
+        order.splice(to, 0, sourceId);
+        saveChatFilterPrefs({ order, hidden: chatFilterPrefs.hidden });
+        railDragSuppressClickUntilMs = Date.now() + 300;
+        render();
+      });
+    });
+  }
+
+  document.querySelector("#open-dispatch-btn")?.addEventListener("click", () => {
+    if (modal.kind === "none") void setModal({ kind: "dispatch", newTitle: "", newAssignee: "" });
+  });
+
+  if (modal.kind === "dispatch") {
+    const cur = modal;
+    document.querySelector<HTMLInputElement>("#dispatch-new-title")?.addEventListener("input", (ev) => {
+      cur.newTitle = (ev.currentTarget as HTMLInputElement).value;
+    });
+    document.querySelector<HTMLInputElement>("#dispatch-new-assignee")?.addEventListener("input", (ev) => {
+      cur.newAssignee = (ev.currentTarget as HTMLInputElement).value;
+    });
+    document.querySelector("#dispatch-add-btn")?.addEventListener("click", () => {
+      const title = cur.newTitle.trim();
+      if (!title) return;
+      const tasks = loadDispatchTasks();
+      tasks.unshift({
+        id: `task-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+        title, assignee: cur.newAssignee.trim(), status: "todo", progress: 0, updatedAtMs: Date.now(),
+      });
+      saveDispatchTasks(tasks);
+      cur.newTitle = "";
+      render();
+    });
+    document.querySelectorAll<HTMLSelectElement>("[data-dispatch-status]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const tasks = loadDispatchTasks();
+        const task = tasks.find((x) => x.id === sel.dataset.dispatchStatus);
+        if (!task) return;
+        task.status = sel.value as DispatchTaskStatus;
+        if (task.status === "done") task.progress = 100;
+        task.updatedAtMs = Date.now();
+        saveDispatchTasks(tasks);
+        render();
+      });
+    });
+    document.querySelectorAll<HTMLInputElement>("[data-dispatch-progress]").forEach((range) => {
+      range.addEventListener("change", () => {
+        const tasks = loadDispatchTasks();
+        const task = tasks.find((x) => x.id === range.dataset.dispatchProgress);
+        if (!task) return;
+        task.progress = Math.max(0, Math.min(100, Number(range.value) || 0));
+        if (task.progress >= 100) task.status = "done";
+        else if (task.progress > 0 && task.status === "todo") task.status = "doing";
+        task.updatedAtMs = Date.now();
+        saveDispatchTasks(tasks);
+        render();
+      });
+    });
+    document.querySelectorAll<HTMLButtonElement>("[data-dispatch-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        saveDispatchTasks(loadDispatchTasks().filter((x) => x.id !== btn.dataset.dispatchDel));
+        render();
+      });
+    });
+  }
+
+  if (modal.kind === "mry-account") {
+    const cur = modal;
+    const bindInput = (sel: string, set: (v: string) => void) => {
+      document.querySelector<HTMLInputElement | HTMLTextAreaElement>(sel)?.addEventListener("input", (ev) => {
+        set((ev.currentTarget as HTMLInputElement).value);
+        cur.error = undefined;
+      });
+    };
+    bindInput("#mry-username-input", (v) => { cur.username = v; });
+    bindInput("#mry-password-input", (v) => { cur.password = v; });
+    bindInput("#mry-confirm-input", (v) => { cur.confirmPassword = v; });
+    bindInput("#mry-backup-pass-input", (v) => { cur.backupPass = v; });
+    bindInput("#mry-import-json-input", (v) => { cur.importJson = v; });
+    document.querySelectorAll<HTMLButtonElement>("[data-mry-auth-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        cur.authTab = btn.dataset.mryAuthTab === "register" ? "register" : "login";
+        cur.error = undefined; cur.hint = undefined;
+        render();
+      });
+    });
+    const triggerConfiguredSync = async (): Promise<string> => {
+      const w = snapshot?.settings.webdav;
+      if (w?.provider === "self_hosted" && w.url?.trim() && w.authToken) {
+        snapshot = await invoke<ManagerSnapshot>("self_hosted_sync_pull_events_now");
+        syncViewModeFromSnapshot(snapshot);
+        recordMrySync("self_hosted", t("已拉取自建同步事件"));
+        return t("已通过自建同步通道同步");
+      }
+      if (w?.provider === "webdav" && w.url?.trim() && w.autoSyncEnabled) {
+        if (!w.syncPassphrase) throw new Error(t("WebDAV 已配置但缺少同步加密口令，请到同步设置填写后再同步"));
+        const res = await invoke<{ accountCount: number }>("push_cloud_sync", {
+          config: {
+            provider: "webdav", url: w.url, username: w.username, password: w.password,
+            filename: w.filename || null, authHeaderName: w.authHeaderName || "",
+            authToken: w.authToken || "", gistId: w.gistId || "", slotId: w.slotId || "default",
+            syncRealtimeEnabled: Boolean(w.syncRealtimeEnabled),
+          },
+          passphrase: w.syncPassphrase,
+          includeProxy: Boolean(w.autoIncludeProxy),
+          accountKeys: (snapshot?.accounts ?? []).map((a) => `${a.providerId}:${a.uuid}`),
+          includeFullConfig: Boolean(w.autoIncludeFullConfig),
+        });
+        recordMrySync("webdav", t("已加密上传 {0} 个账号", res.accountCount));
+        return t("已通过 WebDAV 通道同步");
+      }
+      return t("未配置云同步通道，未执行云同步；可用加密备份导出/导入");
+    };
+    document.querySelector("#mry-auth-submit-btn")?.addEventListener("click", async () => {
+      if (cur.busy) return;
+      const isReg = cur.authTab === "register" || !loadMryAccount();
+      if (isReg && cur.password !== cur.confirmPassword) {
+        cur.error = t("两次输入的密码不一致"); render(); return;
+      }
+      cur.busy = true; cur.error = undefined; cur.hint = undefined; render();
+      try {
+        if (isReg) await registerMryAccount(cur.username, cur.password);
+        else await loginMryAccount(cur.username, cur.password);
+        cur.password = ""; cur.confirmPassword = "";
+        cur.hint = (isReg ? t("注册并登录成功") : t("登录成功")) + " · " + await triggerConfiguredSync().catch((e) => String(e));
+      } catch (err) {
+        cur.error = String(err instanceof Error ? err.message : err);
+      } finally {
+        cur.busy = false;
+        if (modal === cur) render();
+      }
+    });
+    document.querySelector("#mry-sync-now-btn")?.addEventListener("click", async () => {
+      if (cur.syncBusy) return;
+      cur.syncBusy = true; cur.error = undefined; render();
+      try { cur.hint = await triggerConfiguredSync(); }
+      catch (err) { cur.error = String(err); }
+      finally { cur.syncBusy = false; if (modal === cur) render(); }
+    });
+    document.querySelector("#mry-export-btn")?.addEventListener("click", async () => {
+      if (cur.syncBusy) return;
+      if (cur.backupPass.length < 6) { cur.error = t("备份口令至少 6 位"); render(); return; }
+      cur.syncBusy = true; cur.error = undefined; render();
+      try {
+        const res = await invoke<ExportSyncBundleResponse>("export_sync_bundle", {
+          passphrase: cur.backupPass, includeProxy: true,
+          accountKeys: (snapshot?.accounts ?? []).map((a) => `${a.providerId}:${a.uuid}`),
+          includeFullConfig: true,
+        });
+        const blob = new Blob([res.bundleJson], { type: "application/json;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url; a.download = res.filename;
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        recordMrySync("local-backup", t("已导出加密备份（{0} 个账号）", res.accountCount));
+        cur.hint = t("加密备份已导出：{0}（{1} 个账号）", res.filename, res.accountCount);
+      } catch (err) { cur.error = String(err); }
+      finally { cur.syncBusy = false; if (modal === cur) render(); }
+    });
+    document.querySelector("#mry-import-btn")?.addEventListener("click", async () => {
+      if (cur.syncBusy) return;
+      if (!cur.importJson.trim()) { cur.error = t("请先粘贴备份内容"); render(); return; }
+      if (cur.backupPass.length < 6) { cur.error = t("备份口令至少 6 位"); render(); return; }
+      cur.syncBusy = true; cur.error = undefined; render();
+      try {
+        const res = await invoke<ImportSyncBundleResponse>("import_sync_bundle", {
+          bundleJson: cur.importJson, passphrase: cur.backupPass,
+          includeProxy: true, includeFullConfig: true,
+        });
+        snapshot = res.snapshot;
+        syncViewModeFromSnapshot(snapshot);
+        recordMrySync("local-backup", t("已导入加密备份"));
+        cur.importJson = "";
+        cur.hint = t("加密备份导入成功");
+      } catch (err) { cur.error = String(err); }
+      finally { cur.syncBusy = false; if (modal === cur) render(); }
+    });
+    document.querySelector("#mry-open-sync-btn")?.addEventListener("click", async () => {
+      await setModal({ kind: "none" });
+      await openSyncModal();
+    });
+    document.querySelector("#mry-logout-btn")?.addEventListener("click", () => {
+      logoutMryAccount();
+      cur.hint = t("已退出 Mr.Y Labs 本机账号");
+      render();
+    });
+    document.querySelector("#mry-delete-btn")?.addEventListener("click", () => {
+      try {
+        deleteMryAccount();
+        cur.authTab = "register"; cur.username = "";
+        cur.hint = t("本机账号已注销，可重新注册设置新密码");
+      } catch (err) { cur.error = String(err instanceof Error ? err.message : err); }
+      render();
+    });
+  }
 
   if (modal.kind === "account") {
     const refreshAccountDevicesInModal = async (cur: Extract<ModalMode, { kind: "account" }>) => {

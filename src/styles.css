@@ -17527,3 +17527,57 @@ html[data-platform="android"] .inline-proxy-sponsor-cta,
 html[data-platform="ios"] .inline-proxy-sponsor-cta {
   margin-left: auto;
 }
+
+/* ===== v0.9.14 公司群聊式界面 + 调度台 + 侧边栏拖拽 =====
+   Reference: 公司群聊 space — conversational message stream, member seats
+   with online dots, clear composer; dispatch board seats/tasks/progress. */
+:root{--console-ok:#10b981;--console-busy:#0064e0;--console-warn:#f59e0b;--console-bad:#ef4444;--console-panel:var(--list-bg);--console-radius:14px}
+.group-chat-stage{background:linear-gradient(180deg,var(--stage-bg),var(--rail-bg))}
+.wx-desktop .group-chat-header,.group-chat-header{border-bottom:1px solid var(--border);box-shadow:0 1px 0 rgba(15,23,42,.03);backdrop-filter:none;-webkit-backdrop-filter:none}
+.group-chat-title{letter-spacing:.01em}
+.wx-group-count-txt{color:var(--text-sub);font-size:12px;background:var(--rail-bg);border:1px solid var(--border);border-radius:999px;padding:1px 7px}
+.group-member-bar{gap:7px}
+.group-member-chip{height:27px;padding:0 10px;border-radius:999px;background:var(--console-panel);box-shadow:0 1px 2px rgba(15,23,42,.04)}
+.group-member-chip.warm{border-color:rgba(16,185,129,.35)}
+.group-member-chip.busy{border-color:rgba(0,100,224,.4);background:var(--primary-soft)}
+.group-messages{scroll-behavior:auto;overscroll-behavior:contain}
+.group-msg-col,.group-msg-main{min-width:0}
+.group-msg-name{font-weight:650}
+.group-msg-time{color:var(--text-muted);font-variant-numeric:tabular-nums}
+.wx-desktop .group-composer,.wx-desktop .wx-group-composer,.group-composer{border-top:1px solid var(--border);background:var(--console-panel);box-shadow:0 -6px 18px rgba(15,23,42,.05)}
+.composer-input-box .group-chat-input,.group-chat-input{border-radius:12px;line-height:1.55}
+.composer-input-box .group-chat-input:focus,.group-chat-input:focus{outline:2px solid var(--primary-soft);border-color:var(--primary)}
+.group-target-chip{border-radius:999px}
+.group-target-chip.active{background:var(--primary);color:#fff;border-color:var(--primary)}
+.glass-topbar{border-bottom:1px solid var(--border)}
+.wx-rail-btn[draggable="true"]{cursor:grab}
+.wx-rail-btn[draggable="true"]:active{cursor:grabbing}
+.wx-rail-btn.is-dragging,.wx-chat-filter-pill.is-dragging{opacity:.45}
+.wx-rail-btn.rail-drop-target,.wx-chat-filter-pill.rail-drop-target{outline:2px dashed var(--primary);outline-offset:2px}
+.lg-dock-dot.unread{background:var(--console-bad)}
+.lg-dock-dot.alert{background:var(--console-warn)}
+.dispatch-card{width:min(760px,94vw);max-height:88vh;overflow:auto}
+.dispatch-progress-track{height:8px;border-radius:999px;background:var(--rail-bg);border:1px solid var(--border);overflow:hidden;margin:8px 0 14px}
+.dispatch-progress-fill{height:100%;background:linear-gradient(90deg,var(--primary),var(--console-ok));border-radius:999px;transition:width .2s ease}
+.dispatch-seats{display:flex;flex-wrap:wrap;gap:7px;margin:8px 0 16px}
+.dispatch-seat{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border);background:var(--console-panel);border-radius:999px;padding:4px 10px;font-size:12px}
+.dispatch-seat em{font-style:normal;color:var(--text-sub);font-size:11px}
+.dispatch-dot{width:7px;height:7px;border-radius:50%;background:var(--text-muted)}
+.dispatch-seat.is-online .dispatch-dot{background:var(--console-ok);box-shadow:0 0 0 3px rgba(16,185,129,.15)}
+.dispatch-seat.is-low .dispatch-dot,.dispatch-seat.is-limited .dispatch-dot{background:var(--console-warn)}
+.dispatch-seat.is-offline{opacity:.6}
+.dispatch-seat.is-offline .dispatch-dot{background:var(--console-bad)}
+.dispatch-new-row{display:flex;gap:8px;margin:8px 0 12px;flex-wrap:wrap}
+.dispatch-new-row .modal-input{flex:1;min-width:140px}
+.dispatch-task{border:1px solid var(--border);border-radius:var(--console-radius);padding:10px 12px;margin-bottom:10px;background:var(--console-panel)}
+.dispatch-task.is-blocked{border-color:rgba(239,68,68,.45)}
+.dispatch-task.is-done{opacity:.75}
+.dispatch-task-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.dispatch-task-head strong{flex:1;min-width:120px}
+.dispatch-task-meta{color:var(--text-sub);font-size:11.5px;font-variant-numeric:tabular-nums}
+.dispatch-task-controls{display:flex;align-items:center;gap:10px;margin-top:8px}
+.dispatch-task-controls input[type="range"]{flex:1;accent-color:var(--primary)}
+.dispatch-status{width:auto;min-width:104px}
+.dispatch-pct{font-variant-numeric:tabular-nums;font-weight:650;min-width:42px;text-align:right}
+.dispatch-task .dispatch-progress-track{margin:8px 0 2px}
+@media (prefers-reduced-motion:reduce){.dispatch-progress-fill{transition:none}}
