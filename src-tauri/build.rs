@@ -119,7 +119,6 @@ const APP_COMMANDS: &[&str] = &[
   "check_for_updates",
   "download_and_install_update",
   "get_community_qr",
-  "get_special_thanks",
   "get_sponsors",
   "get_current_lottery",
   "get_my_wins",

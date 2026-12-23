@@ -162,7 +162,6 @@ import type {
   LotteryJoinResult,
   LotteryWinItem,
   ManagerSnapshot,
-  MyWinsPayload,
   NotificationClickTarget,
   PromptTemplate,
   LocalMcpStatus,
@@ -184,7 +183,6 @@ import type {
   ScanQrResult,
   SelfHostedDeviceInfo,
   SiteAdaptersSnapshot,
-  SpecialThanksInfo,
   SponsorItem,
   SponsorsPayload,
   SubscriptionNode,
@@ -764,7 +762,6 @@ type ModalMode =
       error?: string;
     }
   | { kind: "update" }
-  | { kind: "thanks"; loading: boolean; data: SpecialThanksInfo | null; error?: string }
   | {
       kind: "sponsors";
       category: string;
@@ -2202,8 +2199,6 @@ const ICON_PANEL_RIGHT_OPEN = `<svg width="15" height="15" viewBox="0 0 24 24" f
 const ICON_PANEL_RIGHT_CLOSE = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="15" y1="3" x2="15" y2="21"/><polyline points="10 9 13 12 10 15"/></svg>`;
 const ICON_CHEVRON_DOWN = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>`;
 const ICON_CHEVRON_RIGHT = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`;
-const PROJECT_GITHUB_URL = "https://github.com/ldjx7/multi-agent-account-manager";
-const ICON_GITHUB = `<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg>`;
 const ICON_WIN_MIN = `<svg width="10" height="10" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.4"><line x1="2" y1="6" x2="10" y2="6"/></svg>`;
 const ICON_WIN_MAX = `<svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="2.5" y="2.5" width="7" height="7" rx="0.8"/></svg>`;
 const ICON_WIN_CLOSE = `<svg width="10" height="10" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5"/></svg>`;
@@ -2220,6 +2215,7 @@ const CUSTOM_SITE_PRESETS: Array<{ name: string; shortName: string; entryUrl: st
   { name: "DeepSeek", shortName: "DS", entryUrl: "https://chat.deepseek.com/", allowedHosts: "" },
   { name: "Kimi", shortName: "Kimi", entryUrl: "https://kimi.moonshot.cn/", allowedHosts: "kimi.com" },
   { name: "Grok", shortName: "Grok", entryUrl: "https://grok.com/", allowedHosts: "x.ai, accounts.x.ai" },
+  { name: "即梦", shortName: "即梦", entryUrl: "https://jimeng.jianying.com/", allowedHosts: "jianying.com, bytedance.com, douyin.com" },
 ];
 
 function customProviderBadgeColor(providerId: string): string {
@@ -4475,37 +4471,8 @@ function renderGroupAvatarGrid(
   return `<div class="wx-group-grid count-${members.length} ${sizeClass}">${cells}</div>`;
 }
 
-async function openSpecialThanksModal(force = false): Promise<void> {
-  await setModal({ kind: "thanks", loading: true, data: null });
-  try {
-    const data = await invoke<SpecialThanksInfo>("get_special_thanks", { force });
-    if (modal.kind === "thanks") {
-      modal = { kind: "thanks", loading: false, data };
-      rerenderPreservingScroll();
-    }
-  } catch (_err) {
-    if (modal.kind === "thanks") {
-      modal = {
-        kind: "thanks",
-        loading: false,
-        data: {
-          title: "特别感谢",
-          subtitle: "感谢每一位赞赏与支持「叠号」的朋友",
-          footerTip: "排名不分先后，名单持续更新中；头像与昵称从远端配置实时同步。",
-          updatedAt: null,
-          qq: [],
-          wechat: [],
-          alipay: [],
-          binance: [],
-          source: "fallback"
-        }
-      };
-      rerenderPreservingScroll();
-    }
-  }
-}
-
 const WELFARE_SEEN_LOTTERY_KEY = "maam_welfare_seen_lottery_v1";
+const ADS_DISABLED: boolean = true; // 免广告总开关：赞助/福利入口恒不渲染、无拉取
 const seenSponsorImpressions = new Set<string>();
 
 let topbarRefreshing = false;
@@ -4555,33 +4522,23 @@ function isSponsorInSlot(item: SponsorItem, slot: "welfare" | "proxy_pool" | "ac
 }
 
 function getActiveWelfareSponsors(): SponsorItem[] {
-  const sp = welfareState.sponsors;
-  if (!sp || !sp.enabled || !Array.isArray(sp.items) || sp.items.length === 0) return [];
-  return sp.items.filter((it) => it.enabled !== false && isSponsorInSlot(it, "welfare"));
+  return []; // 免广告：赞助数据源已停用，恒为空
 }
 
 function getActiveProxyPoolSponsors(): SponsorItem[] {
-  const sp = welfareState.sponsors;
-  if (!sp || !sp.enabled || !Array.isArray(sp.items) || sp.items.length === 0) return [];
-  return sp.items.filter((it) => it.enabled !== false && isSponsorInSlot(it, "proxy_pool"));
+  return []; // 免广告：赞助数据源已停用，恒为空
 }
 
 function getActiveAccountProxySponsors(): SponsorItem[] {
-  const sp = welfareState.sponsors;
-  if (!sp || !sp.enabled || !Array.isArray(sp.items) || sp.items.length === 0) return [];
-  return sp.items.filter((it) => it.enabled !== false && isSponsorInSlot(it, "account_proxy"));
+  return []; // 免广告：赞助数据源已停用，恒为空
 }
 
 function getActiveBannerSponsors(): SponsorItem[] {
-  const sp = welfareState.sponsors;
-  if (!sp || !sp.enabled || !Array.isArray(sp.items) || sp.items.length === 0) return [];
-  return sp.items.filter((it) => it.enabled !== false && isSponsorInSlot(it, "banner"));
+  return []; // 免广告：赞助数据源已停用，恒为空
 }
 
 function getActiveSidebarSponsors(): SponsorItem[] {
-  const sp = welfareState.sponsors;
-  if (!sp || !sp.enabled || !Array.isArray(sp.items) || sp.items.length === 0) return [];
-  return sp.items.filter((it) => it.enabled !== false && isSponsorInSlot(it, "sidebar_card"));
+  return []; // 免广告：赞助数据源已停用，恒为空
 }
 
 function isSponsorBannerDismissible(): boolean {
@@ -4623,26 +4580,6 @@ function isSponsorBannerPermanentlyHidden(): boolean {
   } catch {
     return false;
   }
-}
-
-function setSponsorBannerPermanentlyHidden(hidden: boolean): void {
-  try {
-    if (hidden) {
-      localStorage.setItem(SPONSOR_BANNER_HIDDEN_KEY, "1");
-    } else {
-      localStorage.removeItem(SPONSOR_BANNER_HIDDEN_KEY);
-      localStorage.removeItem(SPONSOR_BANNER_DISMISS_KEY);
-    }
-  } catch {
-  }
-  sponsorBannerDismissed = hidden;
-  if (hidden) {
-    syncSponsorBannerRotation(0);
-    syncSponsorSidebarRotation(0);
-  }
-  lastSyncedDesktopLayoutKey = "";
-  rerenderPreservingScroll();
-  syncDesktopLeftPaneWidthToBackend(true);
 }
 
 function dismissSponsorBannerTemporarily(items: SponsorItem[]): void {
@@ -4781,6 +4718,7 @@ function syncSponsorSidebarRotation(itemCount: number, forceRestart = false): vo
 }
 
 function renderSponsorBannerStrip(mode: "desktop" | "mobile"): string {
+  if (ADS_DISABLED) return ""; // 免广告：入口已移除，不渲染（下方为残留死代码）
   const items = getVisibleBannerSponsorsForMode(mode);
   if (items.length === 0) return "";
   if (sponsorBannerIndex >= items.length) sponsorBannerIndex = 0;
@@ -4957,6 +4895,7 @@ function renderSidebarSponsorCardHtml(
 }
 
 function renderDesktopSidebarSponsorZone(): string {
+  if (ADS_DISABLED) return ""; // 免广告：入口已移除，不渲染（下方为残留死代码）
   const items = getVisibleSidebarSponsors();
   if (items.length === 0) return "";
   if (sponsorSidebarIndex >= items.length) sponsorSidebarIndex = 0;
@@ -5217,6 +5156,7 @@ function patchSponsorBannerStripInPlace(): void {
 }
 
 function renderMobileMineSponsorZone(): string {
+  if (ADS_DISABLED) return ""; // 免广告：入口已移除，不渲染（下方为残留死代码）
   const items = getVisibleSidebarSponsors();
   if (items.length === 0) return "";
   const ids = items.map((it) => it.id).join(",");
@@ -5244,27 +5184,15 @@ function renderMobileMineSponsorZone(): string {
 }
 
 function getMyWinsList(): LotteryWinItem[] {
-  if (welfareState.myWins.length > 0) return welfareState.myWins;
-  const lt = welfareState.lottery;
-  if (!lt) return [];
-  if (Array.isArray(lt.myWins) && lt.myWins.length > 0) return lt.myWins;
-  return lt.myWin ? [lt.myWin] : [];
+  return []; // 免广告：福利抽奖已停用
 }
 
 function getUnclaimedWinsCount(): number {
-  const list = getMyWinsList();
-  if (list.length > 0) {
-    return list.filter((w) => w.status === "issued").length;
-  }
-  return Math.max(0, welfareState.unclaimedCount || welfareState.lottery?.unclaimedCount || 0);
+  return 0; // 免广告：福利抽奖已停用
 }
 
 function hasActiveLotteryRound(): boolean {
-  return Boolean(welfareState.lottery?.round);
-}
-
-function hasTopbarWelfareEntry(): boolean {
-  return getActiveWelfareSponsors().length > 0 || hasActiveLotteryRound() || getUnclaimedWinsCount() > 0;
+  return false; // 免广告：福利抽奖已停用
 }
 
 function getLotterySeenToken(lt: LotteryCurrentPayload | null): string {
@@ -5354,170 +5282,24 @@ function formatWelfareDateTime(ms: number | null | undefined): string {
   }
 }
 
-let welfareRefreshSeq = 0;
-let welfareRefreshInFlight: Promise<void> | null = null;
-
-async function refreshWelfareData(force = false, silent = true): Promise<void> {
-  if (welfareRefreshInFlight && !force) {
-    return welfareRefreshInFlight;
-  }
-  const seq = ++welfareRefreshSeq;
-  welfareState.loading = true;
-  const prevTopbar = hasTopbarWelfareEntry();
-  const sigOf = (arr: SponsorItem[]) =>
-    arr
-      .map(
-        (i) =>
-          `${i.id}:${i.posterUrl || i.bannerUrl || ""}:${i.sidebarImageUrl || ""}:${i.mobileBannerUrl || ""}:${i.desktopBannerUrl || ""}:${i.durationSec || 0}`
-      )
-      .join(",");
-  const prevBannerSig = sigOf(getVisibleBannerSponsors());
-  const prevSidebarSig = sigOf(getVisibleSidebarSponsors());
-  const prevSponsorsKey = `${getActiveWelfareSponsors().length}|${prevBannerSig}|${prevSidebarSig}|${isSponsorBannerDismissible()}|${getSponsorSidebarLayout()}|${welfareState.sponsors?.carouselIntervalSec ?? 6}|${welfareState.sponsors?.carouselOrder ?? "weight"}|${welfareState.sponsors?.entryText ?? ""}|${welfareState.sponsors?.entryBadge ?? ""}`;
-  const prevPoolSig = sigOf(getActiveProxyPoolSponsors());
-  const prevAccountProxySig = sigOf(getActiveAccountProxySponsors());
-  const prevUnclaimed = getUnclaimedWinsCount();
-  const task = (async () => {
-    try {
-      const loggedInAtStart = Boolean(snapshot?.cloudAccount?.loggedIn);
-      const [sp, lt, winsRes] = await Promise.all([
-        invoke<SponsorsPayload>("get_sponsors", { force }).catch(() => null),
-        invoke<LotteryCurrentPayload>("get_current_lottery", { force }).catch(() => null),
-        loggedInAtStart
-          ? invoke<MyWinsPayload>("get_my_wins").catch(() => null)
-          : Promise.resolve(null),
-      ]);
-      if (seq !== welfareRefreshSeq) return;
-      if (sp) welfareState.sponsors = sp;
-      if (lt) {
-        welfareState.lottery = lt;
-        if (!winsRes) {
-          welfareState.myWins = Array.isArray(lt.myWins) ? lt.myWins : lt.myWin ? [lt.myWin] : [];
-          welfareState.unclaimedCount =
-            typeof lt.unclaimedCount === "number"
-              ? lt.unclaimedCount
-              : welfareState.myWins.filter((w) => w.status === "issued").length;
-        }
-      }
-      if (winsRes && winsRes.loggedIn && snapshot?.cloudAccount?.loggedIn) {
-        welfareState.myWins = Array.isArray(winsRes.items) ? winsRes.items : [];
-        welfareState.unclaimedCount = winsRes.unclaimedCount;
-      } else if (!snapshot?.cloudAccount?.loggedIn) {
-        welfareState.myWins = [];
-        welfareState.unclaimedCount = 0;
-        if (welfareState.lottery) {
-          welfareState.lottery = {
-            ...welfareState.lottery,
-            loggedIn: false,
-            needEmailBind: false,
-            joined: false,
-            eligible: false,
-            myWin: null,
-            myWins: [],
-            unclaimedCount: 0,
-          };
-        }
-      }
-      welfareState.loaded = true;
-      const nextTopbar = hasTopbarWelfareEntry();
-      const nextBannerSig = sigOf(getVisibleBannerSponsors());
-      const nextSidebarSig = sigOf(getVisibleSidebarSponsors());
-      const nextSponsorsKey = `${getActiveWelfareSponsors().length}|${nextBannerSig}|${nextSidebarSig}|${isSponsorBannerDismissible()}|${getSponsorSidebarLayout()}|${welfareState.sponsors?.carouselIntervalSec ?? 6}|${welfareState.sponsors?.carouselOrder ?? "weight"}|${welfareState.sponsors?.entryText ?? ""}|${welfareState.sponsors?.entryBadge ?? ""}`;
-      const nextPoolSig = sigOf(getActiveProxyPoolSponsors());
-      const nextAccountProxySig = sigOf(getActiveAccountProxySponsors());
-      const nextUnclaimed = getUnclaimedWinsCount();
-      if (
-        !silent ||
-        nextTopbar !== prevTopbar ||
-        nextSponsorsKey !== prevSponsorsKey ||
-        nextPoolSig !== prevPoolSig ||
-        nextAccountProxySig !== prevAccountProxySig ||
-        nextUnclaimed !== prevUnclaimed ||
-        modal.kind === "welfare" ||
-        modal.kind === "proxy-pool" ||
-        modal.kind === "account"
-      ) {
-        if (Boolean(prevBannerSig) !== Boolean(nextBannerSig)) {
-          lastSyncedDesktopLayoutKey = "";
-        }
-        rerenderPreservingScroll();
-        if (Boolean(prevBannerSig) !== Boolean(nextBannerSig)) {
-          syncDesktopLeftPaneWidthToBackend(false);
-        }
-      }
-    } finally {
-      if (seq === welfareRefreshSeq) {
-        welfareState.loading = false;
-        welfareRefreshInFlight = null;
-      }
-    }
-  })();
-  welfareRefreshInFlight = task;
-  return task;
+// 免广告：赞助商/福利抽奖已整体停用。以下为 no-op stub，
+// 不再拉取赞助/抽奖数据，无广告网络请求；
+// sponsors/welfare modal 不可达。残留死代码（渲染/绑定/modal 分支）见交付说明。
+async function refreshWelfareData(_force = false, _silent = true): Promise<void> {
+  welfareState.loaded = true;
+  welfareState.loading = false;
 }
 
-async function openSponsorsModal(force = false): Promise<void> {
-  trackSponsorImpressions(getActiveWelfareSponsors(), "welfare");
-  await setModal({
-    kind: "sponsors",
-    category: "all",
-    loading: !welfareState.loaded || force,
-  });
-
-  if (!welfareState.loaded || force) {
-    await refreshWelfareData(force, false);
-    if (modal.kind === "sponsors") {
-      const nextHasSp = getActiveWelfareSponsors().length > 0;
-      if (!nextHasSp) {
-        await setModal({ kind: "none" });
-        return;
-      }
-      trackSponsorImpressions(getActiveWelfareSponsors(), "welfare");
-      modal.loading = false;
-      rerenderPreservingScroll();
-    }
-  }
+async function openSponsorsModal(_force = false): Promise<void> {
+  // 免广告：赞助商入口已移除
 }
 
-async function openWelfareModal(preferredTab?: "lottery" | "wins", force = false): Promise<void> {
-  const hasRound = hasActiveLotteryRound();
-  const unclaimed = getUnclaimedWinsCount();
-  const forceWinsAllowed = preferredTab === "wins";
-
-  let tab: "lottery" | "wins" =
-    preferredTab ?? (unclaimed > 0 ? "wins" : hasRound ? "lottery" : "wins");
-  if (tab === "lottery" && !hasRound) tab = "wins";
-  if (tab === "lottery") markLotterySeen();
-
-  await setModal({
-    kind: "welfare",
-    tab,
-    loading: !welfareState.loaded || force,
-    revealedWinIds: [],
-    emailDraft: "",
-    emailCodeDraft: "",
-  });
-
-  if (!welfareState.loaded || force) {
-    await refreshWelfareData(force, false);
-    if (modal.kind === "welfare") {
-      const nextHasRound = hasActiveLotteryRound();
-      const nextHasWins = getMyWinsList().length > 0 || Boolean(snapshot?.cloudAccount?.loggedIn);
-      if (!nextHasRound && !nextHasWins && !forceWinsAllowed) {
-        await setModal({ kind: "none" });
-        return;
-      }
-      if (modal.tab === "lottery" && !nextHasRound) {
-        modal.tab = "wins";
-      }
-      if (modal.tab === "lottery") markLotterySeen();
-      modal.loading = false;
-      rerenderPreservingScroll();
-    }
-  }
+async function openWelfareModal(_preferredTab?: "lottery" | "wins", _force = false): Promise<void> {
+  // 免广告：福利抽奖入口已移除
 }
 
 function renderSponsorsTopbarChip(): string {
+  if (ADS_DISABLED) return ""; // 免广告：入口已移除，不渲染（下方为残留死代码）
   const entry = getSponsorsEntryDisplay();
   if (!entry) return "";
   const badgeHtml = entry.badge
@@ -5527,6 +5309,7 @@ function renderSponsorsTopbarChip(): string {
 }
 
 function renderWelfareTopbarChip(): string {
+  if (ADS_DISABLED) return ""; // 免广告：入口已移除，不渲染（下方为残留死代码）
   const entry = getWelfareEntryDisplay();
   if (!entry) return "";
   const badgeHtml = entry.badge
@@ -5536,6 +5319,7 @@ function renderWelfareTopbarChip(): string {
 }
 
 function renderMobileWelfareEntry(): string {
+  if (ADS_DISABLED) return ""; // 免广告：入口已移除，不渲染（下方为残留死代码）
   const spEntry = getSponsorsEntryDisplay();
   const wfEntry = getWelfareEntryDisplay();
   const loggedIn = Boolean(snapshot?.cloudAccount?.loggedIn);
@@ -5719,6 +5503,7 @@ function getInlineProxySponsors(slot: InlineProxySponsorSlot): SponsorItem[] {
 }
 
 function renderInlineProxySponsorTabs(slot: InlineProxySponsorSlot): string {
+  if (ADS_DISABLED) return ""; // 免广告：入口已移除，不渲染（下方为残留死代码）
   const items = getInlineProxySponsors(slot);
   if (items.length === 0) return "";
   const st = inlineProxySponsorState[slot];
@@ -5741,6 +5526,7 @@ function renderInlineProxySponsorTabs(slot: InlineProxySponsorSlot): string {
 }
 
 function renderInlineProxySponsorStrip(slot: InlineProxySponsorSlot): string {
+  if (ADS_DISABLED) return ""; // 免广告：入口已移除，不渲染（下方为残留死代码）
   const items = getInlineProxySponsors(slot);
   if (items.length === 0) return "";
   const st = inlineProxySponsorState[slot];
@@ -6176,9 +5962,6 @@ function renderDesktopLeftRail(state: ManagerSnapshot): string {
                </button>`
             : ""
         }
-        <button id="github-btn" class="wx-rail-util-btn" title="${tHtml("GitHub 开源仓库")}" type="button">
-          ${ICON_GITHUB}
-        </button>
         <button id="settings-btn" class="wx-rail-util-btn ${state.globalShortcutError || updateState.result?.hasUpdate ? "has-warn" : ""}" title="${state.globalShortcutError ? escapeHtml(state.globalShortcutError) : t("设置与外观")}" type="button">
           ${ICON_SETTINGS}
           ${state.globalShortcutError || updateState.result?.hasUpdate ? `<span class="warn-dot" aria-hidden="true"></span>` : ""}
@@ -6332,7 +6115,6 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
           <button class="lg-topbar-chip ${desktopTab === "pools" ? "active" : ""}" data-desktop-tab="pools" type="button">${tHtml("代理池")}</button>
           <button class="lg-topbar-chip ${desktopTab === "notes" ? "active" : ""}" data-desktop-tab="notes" type="button">${tHtml("笔记本")}</button>
           ${extTabsHtml}
-          <button id="topbar-thanks-btn" class="lg-topbar-chip thanks-chip ${modal.kind === "thanks" ? "active" : ""}" title="${tHtml("特别感谢 · 赞赏支持名单")}" type="button">♥ ${tHtml("特别感谢")}</button>
           ${renderSponsorsTopbarChip()}
           ${renderWelfareTopbarChip()}
           ${splitModeControlHtml}
@@ -6355,7 +6137,7 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
               : `<span class="computer-control-dot" aria-hidden="true"></span>`;
           return `<button id="topbar-computer-control-btn" class="glass-icon-pill computer-control-pill ${activeClass}" title="${escapeHtml(tip)}" type="button">${ICON_COMPUTER_CONTROL}${badgeHtml}</button>`;
         })()}
-        <button id="topbar-refresh-btn" class="glass-icon-pill ${topbarRefreshing ? "spinning" : ""}" title="${tHtml("立即刷新云端配置（赞助商 / 福利活动 / 账号状态）")}" type="button" ${topbarRefreshing ? "disabled" : ""}>${ICON_REFRESH}</button>
+        <button id="topbar-refresh-btn" class="glass-icon-pill ${topbarRefreshing ? "spinning" : ""}" title="${tHtml("立即刷新云端配置（账号状态）")}" type="button" ${topbarRefreshing ? "disabled" : ""}>${ICON_REFRESH}</button>
         <button id="glass-cmd-palette-btn" class="glass-cmd-pill" title="${tHtml("打开快速命令与搜索")}" type="button">
           <span>${tHtml("命令")}</span>
           <span class="glass-cmd-kbd">${kbdText}</span>
@@ -8606,7 +8388,7 @@ function renderProviderLogo(provider: ProviderInfo, extraClass = ""): string {
     return `<img src="${cfg.src}" alt="${escapeHtml(provider.shortName)}" class="${cls}" draggable="false" />`;
   }
   const initial = Array.from(provider.shortName.trim())[0]?.toUpperCase() || "A";
-  const color = provider.isCustom ? customProviderBadgeColor(provider.id) : "";
+  const color = provider.isCustom ? customProviderBadgeColor(provider.id) : provider.id === "deepseek" ? "#4d6bfe" : provider.id === "jimeng" ? "#7c3aed" : "";
   const styleAttr = color ? ` style="background:${color};color:#fff"` : "";
   const tagCls = `group-provider-tag ${extraClass} ${unsupportedCls}`.trim();
   return `<span class="${escapeHtml(tagCls)}"${styleAttr}>${escapeHtml(initial)}</span>`;
@@ -9711,7 +9493,7 @@ function renderUpdateModal(): string {
         ${res.size ? `<span class="update-size-label">${escapeHtml(formatBytes(res.size))}</span>` : ""}
       </div>
     `
-    : `<div class="modal-desc">${tHtml("正在连接 GitHub Releases 检查版本信息...")}</div>`;
+    : `<div class="modal-desc">${tHtml("正在检查版本信息...")}</div>`;
 
   let bodyHtml = "";
   if (updateState.checking && !res) {
@@ -9725,7 +9507,7 @@ function renderUpdateModal(): string {
     if (hasUpdate) {
       bodyHtml += `<div class="update-notes">${escapeHtml(noteText || t("包含稳定性改进与问题修复。"))}</div>`;
       if (!res.downloadUrl) {
-        bodyHtml += `<div class="modal-desc">${tHtml("当前发布尚未包含本平台自动安装包，请点击「发布页」手动下载。")}</div>`;
+        bodyHtml += `<div class="modal-desc">${tHtml("当前发布尚未包含本平台自动安装包，请稍后再试或联系管理员获取安装包。")}</div>`;
       }
     } else {
       bodyHtml += `<div class="modal-desc">${escapeHtml(noteText || t("当前已是最新版本。"))}</div>`;
@@ -9782,10 +9564,6 @@ function renderUpdateModal(): string {
         updateState.checking ? t("检查中...") : t("重新检查")
       }</button>`;
 
-  const pageBtn = res?.releasePageUrl
-    ? `<button id="update-open-page-btn" class="btn" type="button">${tHtml("发布页")}</button>`
-    : "";
-
   return `
     <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
       <div class="modal-card">
@@ -9794,8 +9572,6 @@ function renderUpdateModal(): string {
         ${bodyHtml}
         <div class="modal-footer">
           <button id="modal-cancel-btn" class="btn" type="button" ${updateState.installing ? "disabled" : ""}>${tHtml("关闭")}</button>
-          <button id="update-github-btn" class="btn" type="button">GitHub</button>
-          ${pageBtn}
           ${primaryBtn}
         </div>
       </div>
@@ -9841,76 +9617,6 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
   }
   if (modal.kind === "update") {
     return renderUpdateModal();
-  }
-  if (modal.kind === "thanks") {
-    const info = modal.data;
-    const renderThanksSection = (
-      title: string,
-      badgeCls: "qq" | "wechat" | "alipay" | "binance",
-      items: NonNullable<SpecialThanksInfo["wechat"]>
-    ) => {
-      const gridHtml =
-        items.length === 0
-          ? `<div class="thanks-empty">${tHtml("虚位以待，欢迎支持加入名单")}</div>`
-          : `
-            <div class="thanks-avatar-grid">
-              ${items
-                .map((item) => {
-                  const initial = Array.from(item.name.trim())[0]?.toUpperCase() || "★";
-                  const tip = item.note ? `${item.name} · ${item.note}` : item.name;
-                  return `
-                    <div class="thanks-avatar-card" title="${escapeHtml(tip)}">
-                      <div class="thanks-avatar-circle ${badgeCls}">
-                        ${
-                          item.avatarDataUrl
-                            ? `<img src="${escapeHtml(item.avatarDataUrl)}" alt="${escapeHtml(item.name)}" class="thanks-avatar-img" draggable="false" />`
-                            : `<span>${escapeHtml(initial)}</span>`
-                        }
-                      </div>
-                      <div class="thanks-avatar-name">${escapeHtml(item.name)}</div>
-                    </div>
-                  `;
-                })
-                .join("")}
-            </div>
-          `;
-      return `
-        <div class="thanks-section">
-          <div class="thanks-section-head">
-            <span class="thanks-cat-badge ${badgeCls}">${escapeHtml(title)}</span>
-            <span class="thanks-cat-count">${tHtml("{0} 位", items.length)}</span>
-          </div>
-          ${gridHtml}
-        </div>
-      `;
-    };
-    const bodyHtml = modal.loading
-      ? `<div class="community-qr-placeholder"><div class="community-spinner"></div><span>${tHtml("正在拉取特别感谢名单…")}</span></div>`
-      : modal.error
-        ? `<div id="modal-error-box" class="update-error-box" role="alert">${escapeHtml(tBackend(modal.error))}</div>`
-        : `
-          <div class="thanks-sections-wrap">
-            ${renderThanksSection(t("QQ 用户"), "qq", info?.qq ?? [])}
-            ${renderThanksSection(t("微信用户"), "wechat", info?.wechat ?? [])}
-            ${renderThanksSection(t("支付宝用户"), "alipay", info?.alipay ?? [])}
-            ${renderThanksSection(t("币安用户"), "binance", info?.binance ?? [])}
-          </div>
-        `;
-    return `
-      <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
-        <div class="modal-card thanks-modal-card">
-          <div class="modal-title">♥ ${escapeHtml(t(info?.title || "特别感谢"))}</div>
-          <div class="modal-desc">${escapeHtml(t(info?.subtitle || "感谢每一位赞赏与支持「叠号」的朋友"))}</div>
-          ${bodyHtml}
-          <div class="community-tip-box">${escapeHtml(t(info?.footerTip || "排名不分先后，名单持续更新中；头像与昵称从远端配置实时同步。"))}</div>
-          ${info?.updatedAt ? `<div class="modal-hint">${tHtml("更新时间：{0}", escapeHtml(info.updatedAt))}</div>` : ""}
-          <div class="modal-footer">
-            <button id="modal-cancel-btn" class="btn" type="button">${tHtml("关闭")}</button>
-            <button id="thanks-refresh-btn" class="btn primary" type="button" ${modal.loading ? "disabled" : ""}>${modal.loading ? t("刷新中...") : t("刷新名单")}</button>
-          </div>
-        </div>
-      </div>
-    `;
   }
   if (modal.kind === "sponsors") {
     const spPayload = welfareState.sponsors;
@@ -11548,15 +11254,6 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           </div>
           <input id="appearance-perf-mode" class="setting-checkbox" type="checkbox" ${appearanceConfig.performanceMode ? "checked" : ""} />
         </label>
-        ${isSponsorBannerDismissible() && (getActiveBannerSponsors().length > 0 || getActiveSidebarSponsors().length > 0 || isSponsorBannerPermanentlyHidden()) ? `
-        <label class="setting-row" style="padding:4px 0 0;" for="appearance-sponsor-banner-enabled">
-          <div>
-            <div class="appearance-title">${tHtml("显示赞助专区与横幅")}</div>
-            <div class="appearance-sub">${tHtml("关闭后永久隐藏首页横幅与左侧赞助专区，不影响顶部「赞助商」入口")}</div>
-          </div>
-          <input id="appearance-sponsor-banner-enabled" class="setting-checkbox" type="checkbox" ${!isSponsorBannerPermanentlyHidden() ? "checked" : ""} />
-        </label>
-        ` : ""}
       </div>
       <div class="modal-hint">${tHtml("本页外观与毛玻璃选项即时生效并自动保存在本地；其余分页设置请点击右下角「保存」。")}</div>
     `;
@@ -12092,10 +11789,6 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                   )
                   .join("")}
                 <div class="settings-nav-footer">
-                  <button id="settings-github-btn" class="settings-nav-link" type="button" title="${tHtml("GitHub 开源仓库")}">
-                    <span class="settings-nav-link-icon">${ICON_GITHUB}</span>
-                    <span>GitHub</span>
-                  </button>
                   <button id="settings-update-btn" class="settings-nav-link" type="button">
                     <span class="settings-nav-link-icon">${ICON_UPDATE}</span>
                     <span>${tHtml("检查更新")}</span>
@@ -14198,7 +13891,6 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       { label: state.cloudAccount?.loggedIn ? t("管理叠号账号与设备") : t("登录 / 注册叠号账号"), tag: t("账号"), action: "open-account" },
       { label: t("打开外观与毛玻璃设置"), tag: t("设置"), action: "open-appearance" },
       { label: t("切换浅色 / 深色主题"), tag: t("主题"), action: "cycle-theme" },
-      { label: t("打开 GitHub 开源仓库"), tag: "GitHub", action: "open-github" },
     ];
     for (const qc of quickCmds) {
       if (!q || qc.label.toLowerCase().includes(q)) {
@@ -14354,22 +14046,6 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               </div>
             </div>
             <button id="account-refresh-btn" class="mini-btn" type="button" ${anyBusy ? "disabled" : ""}>${aModal.devicesBusy ? tHtml("刷新中") : tHtml("刷新")}</button>
-          </div>
-
-          <div class="account-panel-section account-wins-bar">
-            <div class="account-section-head" style="margin-bottom:0">
-              <span class="account-section-title">🏆 ${tHtml("我的奖品 / 领奖中心")}</span>
-              <div style="display:flex;align-items:center;gap:8px">
-                ${
-                  getUnclaimedWinsCount() > 0
-                    ? `<span class="welfare-entry-badge win">${tHtml("待领 {0}", getUnclaimedWinsCount())}</span>`
-                    : getMyWinsList().length > 0
-                      ? `<span class="account-section-meta">${tHtml("{0} 条记录", getMyWinsList().length)}</span>`
-                      : `<span class="account-section-meta">${showProUi ? tHtml("Pro / 节点 / 账号") : tHtml("节点 / 账号 / 福利")}</span>`
-                }
-                <button id="account-open-my-wins-btn" class="mini-btn" type="button">${tHtml("查看奖品")}</button>
-              </div>
-            </div>
           </div>
 
           ${
@@ -15520,14 +15196,6 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
               <span class="me-cell-label">${tHtml("检查更新")}</span>
             </span>
             ${hasUpdate ? `<span class="me-update-badge">v${escapeHtml(updateState.result!.latestVersion)}</span>` : ""}
-            <span class="me-cell-arrow">›</span>
-          </button>
-          <button id="github-btn" class="me-cell" type="button">
-            <span class="me-cell-icon">${ICON_GITHUB}</span>
-            <span class="me-cell-main">
-              <span class="me-cell-label">GitHub</span>
-              <span class="me-cell-sub">github.com/ldjx7/multi-agent-account-manager</span>
-            </span>
             <span class="me-cell-arrow">›</span>
           </button>
         </div>
@@ -21032,14 +20700,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     rerenderPreservingScroll();
   });
 
-  document.querySelector("#github-btn")?.addEventListener("click", () => {
-    void invoke("open_external_url", { url: PROJECT_GITHUB_URL }).catch(() => {});
-  });
-
-  document.querySelector("#settings-github-btn")?.addEventListener("click", () => {
-    void invoke("open_external_url", { url: PROJECT_GITHUB_URL }).catch(() => {});
-  });
-
   document.querySelector("#settings-update-btn")?.addEventListener("click", async () => {
     await setModal({ kind: "update" });
     const stale =
@@ -21050,20 +20710,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
     }
   });
 
-  document.querySelector("#update-github-btn")?.addEventListener("click", () => {
-    void invoke("open_external_url", { url: PROJECT_GITHUB_URL }).catch(() => {});
-  });
 
-  document.querySelector("#topbar-thanks-btn")?.addEventListener("click", () => {
-    if (modal.kind !== "none") return;
-    void openSpecialThanksModal(false);
-  });
-
-  document.querySelector("#thanks-refresh-btn")?.addEventListener("click", () => {
-    if (modal.kind === "thanks" && !modal.loading) {
-      void openSpecialThanksModal(true);
-    }
-  });
 
   document.querySelector("#topbar-computer-control-btn")?.addEventListener("click", (ev) => {
     ev.stopPropagation();
@@ -23613,11 +23260,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
     document.querySelector("#account-auth-submit-btn")?.addEventListener("click", () => {
       void submitAccountAuth();
-    });
-
-    document.querySelector("#account-open-my-wins-btn")?.addEventListener("click", () => {
-      trackFeature("welfare.wins_open");
-      void openWelfareModal("wins", true);
     });
 
     document.querySelector("#account-refresh-btn")?.addEventListener("click", () => {
@@ -26502,17 +26144,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelector("#update-install-btn")?.addEventListener("click", async () => {
     await runDownloadAndInstall();
-  });
-
-  document.querySelector("#update-open-page-btn")?.addEventListener("click", async () => {
-    const pageUrl = updateState.result?.releasePageUrl;
-    if (!pageUrl) return;
-    try {
-      await invoke("open_external_url", { url: pageUrl });
-    } catch (err) {
-      updateState.error = String(err);
-      rerenderPreservingScroll();
-    }
   });
 
   document.querySelectorAll<HTMLElement>("[data-resolve-uuid]").forEach((btn) => {
@@ -30929,9 +30560,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   document.querySelector<HTMLInputElement>("#appearance-perf-mode")?.addEventListener("change", (ev) => {
     updateAppearanceConfig({ performanceMode: Boolean((ev.currentTarget as HTMLInputElement).checked) }, false);
   });
-  document.querySelector<HTMLInputElement>("#appearance-sponsor-banner-enabled")?.addEventListener("change", (ev) => {
-    setSponsorBannerPermanentlyHidden(!Boolean((ev.currentTarget as HTMLInputElement).checked));
-  });
 
   document.querySelectorAll<HTMLElement>("[data-open-external]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -30972,8 +30600,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         await openSettingsModal("appearance");
       } else if (act === "cycle-theme") {
         cycleThemeMode();
-      } else if (act === "open-github") {
-        await invoke("open_external_url", { url: PROJECT_GITHUB_URL }).catch(() => {});
       } else if (act && snapshot && !isMobilePlatform(snapshot.platform)) {
         const extCtx = buildDesktopExtensionContext(snapshot);
         for (const ext of getDesktopExtensions()) {

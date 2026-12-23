@@ -83,7 +83,7 @@ impl ProviderId {
   pub fn is_builtin(&self) -> bool {
     matches!(
       self.as_str(),
-      "muse" | "hark" | "cue" | "xiaodou" | "dot" | "gemini" | "instinct" | "grok"
+      "muse" | "hark" | "cue" | "xiaodou" | "dot" | "gemini" | "instinct" | "grok" | "deepseek" | "jimeng"
     )
   }
 
@@ -211,6 +211,26 @@ pub fn builtin_provider_specs() -> Vec<ProviderSpec> {
       ],
     },
     builtin_web_provider("instinct", "Instinct", "https://app.instinct.com/", &["instinct.com"]),
+    builtin_web_provider(
+      "deepseek",
+      "DeepSeek",
+      "https://chat.deepseek.com/",
+      &["chat.deepseek.com", "deepseek.com"],
+    ),
+    builtin_web_provider(
+      "jimeng",
+      "即梦",
+      "https://jimeng.jianying.com/",
+      &[
+        "jimeng.jianying.com",
+        "jianying.com",
+        "bytedance.com",
+        "douyin.com",
+        "byteimg.com",
+        "snssdk.com",
+        "cmpassport.com",
+      ],
+    ),
     builtin_web_provider(
       "grok",
       "Grok Bot",

@@ -1040,23 +1040,6 @@ export interface SyncImportSummary {
   restoredAppConfig?: boolean;
 }
 
-export interface SpecialThanksItem {
-  name: string;
-  avatarDataUrl?: string | null;
-  note?: string | null;
-}
-
-export interface SpecialThanksInfo {
-  title: string;
-  subtitle: string;
-  footerTip: string;
-  updatedAt?: string | null;
-  qq: SpecialThanksItem[];
-  wechat: SpecialThanksItem[];
-  alipay: SpecialThanksItem[];
-  binance: SpecialThanksItem[];
-  source: string;
-}
 
 export interface ImportSyncBundleResponse {
   snapshot: ManagerSnapshot;

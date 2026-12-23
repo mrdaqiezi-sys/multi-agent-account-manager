@@ -3605,10 +3605,6 @@ async fn get_community_qr(force: Option<bool>) -> Result<updater::CommunityQrInf
   updater::fetch_community_qr(force.unwrap_or(false)).await
 }
 
-#[tauri::command]
-async fn get_special_thanks(force: Option<bool>) -> Result<updater::SpecialThanksInfo, String> {
-  updater::fetch_special_thanks(force.unwrap_or(false)).await
-}
 
 #[tauri::command]
 async fn get_sponsors(
@@ -4476,7 +4472,6 @@ pub fn run() {
       check_for_updates,
       download_and_install_update,
       get_community_qr,
-      get_special_thanks,
       get_sponsors,
       get_current_lottery,
       get_my_wins,

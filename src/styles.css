@@ -15389,169 +15389,32 @@ body.wx-split-dragging {
   }
 }
 
-.lg-topbar-chip.thanks-chip {
-  color: #db2777;
-  background: color-mix(in srgb, #ec4899 10%, var(--lg-item-bg));
-  border-color: color-mix(in srgb, #ec4899 24%, transparent);
-}
 
-.lg-topbar-chip.thanks-chip:hover,
-.lg-topbar-chip.thanks-chip.active {
-  color: #be185d;
-  background: color-mix(in srgb, #ec4899 18%, transparent);
-  border-color: color-mix(in srgb, #ec4899 40%, transparent);
-}
 
-:root[data-theme="dark"] .lg-topbar-chip.thanks-chip {
-  color: #f472b6;
-}
+:root[data-theme="dark"] 
 
-.thanks-modal-card {
-  width: min(640px, calc(100vw - 32px));
-}
 
-.thanks-sections-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  max-height: 52vh;
-  overflow-y: auto;
-  padding-right: 2px;
-  margin-bottom: 10px;
-}
 
-.thanks-section {
-  border: 1px solid var(--wx-border, var(--border));
-  border-radius: 12px;
-  padding: 10px 12px;
-  background: var(--lg-item-bg, rgba(127, 127, 127, 0.04));
-}
 
-.thanks-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
-}
 
-.thanks-cat-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 12px;
-  font-weight: 700;
-  padding: 2px 9px;
-  border-radius: 999px;
-}
 
-.thanks-cat-badge.wechat {
-  background: rgba(7, 193, 96, 0.14);
-  color: #059669;
-}
 
-.thanks-cat-badge.qq {
-  background: rgba(18, 183, 245, 0.15);
-  color: #0284c7;
-}
 
-.thanks-cat-badge.alipay {
-  background: rgba(22, 119, 255, 0.14);
-  color: #1677ff;
-}
 
-.thanks-cat-badge.binance {
-  background: rgba(240, 185, 11, 0.16);
-  color: #b45309;
-}
+:root[data-theme="dark"] 
+:root[data-theme="dark"] 
+:root[data-theme="dark"] 
+:root[data-theme="dark"] 
 
-:root[data-theme="dark"] .thanks-cat-badge.wechat {
-  color: #34d399;
-}
 
-:root[data-theme="dark"] .thanks-cat-badge.qq {
-  color: #38bdf8;
-}
 
-:root[data-theme="dark"] .thanks-cat-badge.alipay {
-  color: #60a5fa;
-}
 
-:root[data-theme="dark"] .thanks-cat-badge.binance {
-  color: #fbbf24;
-}
 
-.thanks-cat-count {
-  font-size: 11px;
-  color: var(--wx-text-sub, var(--text-sub));
-}
 
-.thanks-empty {
-  font-size: 12px;
-  color: var(--wx-text-sub, var(--text-sub));
-  padding: 8px 2px;
-}
 
-.thanks-avatar-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
-  gap: 10px 8px;
-}
 
-.thanks-avatar-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-}
 
-.thanks-avatar-circle {
-  width: 46px;
-  height: 46px;
-  border-radius: 999px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 16px;
-  font-weight: 700;
-  color: #ffffff;
-  overflow: hidden;
-  border: 2px solid var(--glass-border, rgba(255, 255, 255, 0.35));
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.1);
-}
 
-.thanks-avatar-circle.wechat {
-  background: linear-gradient(135deg, #07c160, #059669);
-}
-
-.thanks-avatar-circle.qq {
-  background: linear-gradient(135deg, #12b7f5, #2563eb);
-}
-
-.thanks-avatar-circle.alipay {
-  background: linear-gradient(135deg, #1677ff, #0958d9);
-}
-
-.thanks-avatar-circle.binance {
-  background: linear-gradient(135deg, #f0b90b, #d97706);
-}
-
-.thanks-avatar-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-.thanks-avatar-name {
-  width: 100%;
-  font-size: 11px;
-  color: var(--wx-text, var(--text-main));
-  text-align: center;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 
 .diag-preview-box {
   margin-top: 8px;
