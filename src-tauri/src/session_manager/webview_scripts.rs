@@ -2213,6 +2213,52 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
       return makeLoading();
     }
     if (!isPrimary) {
+      // v0.9.14: builtin web-isolated providers (DeepSeek, Jimeng, Instinct,
+      // Grok) and custom sites were not in isPrimary, so the probe returned
+      // "loading" forever: a fully logged-in DeepSeek page (welcome back +
+      // composer) still showed 待登录/登录态失效. Judge by page signals instead:
+      // composer/token present => authenticated; visible login form and no
+      // composer => logged out; anything ambiguous => loading (never fake
+      // either state). Token VALUES are never read out, only presence.
+      const isKnownWebProvider =
+        host === 'chat.deepseek.com' || host.endsWith('.deepseek.com') ||
+        host === 'jimeng.jianying.com' || host.endsWith('.jianying.com') ||
+        host === 'app.instinct.com' || host.endsWith('.instinct.com') ||
+        host === 'x.com' || host.endsWith('.x.com') || host.endsWith('.grok.com');
+      const isAuthRedirectHost =
+        host.endsWith('.google.com') || host === 'accounts.google.com' ||
+        host.endsWith('.apple.com') || host.endsWith('.microsoftonline.com') ||
+        host.endsWith('.github.com') || host.endsWith('.douyin.com') ||
+        host.endsWith('.bytedance.com') || host.endsWith('.cmpassport.com') ||
+        host.endsWith('.snssdk.com');
+      if (isAuthRedirectHost && !isKnownWebProvider) {
+        return makeLoading();
+      }
+      if (document.readyState === 'loading') {
+        return makeLoading();
+      }
+      const bodyText = (document.body && document.body.innerText) || '';
+      let hasStoredToken = false;
+      try {
+        for (const k of ['userToken', 'token', 'access_token', 'accessToken', 'session_token']) {
+          const v = localStorage.getItem(k);
+          if (v && v.length > 8) { hasStoredToken = true; break; }
+        }
+      } catch (_) {}
+      const hasSessionCookie = /(?:^|;\s*)(?:ds_session_id|sessionid|session_id|auth_token|ct0)=[^;]{4,}/.test(document.cookie || '');
+      const welcomeSignal = /欢迎回来|Welcome back|新对话|New chat|给\s*DeepSeek\s*发送消息|Message DeepSeek|开始创作|Ask anything/i.test(bodyText);
+      const loginSignal = /扫码登录|手机号登录|验证码登录|密码登录|Log in|Sign in|登录即代表/i.test(bodyText);
+      const onLoginPath = /^\/(login|signin|signup|auth|sso)(?:\/|$)/.test(path);
+      if ((hasChatComposer || welcomeSignal) && !hasVisibleLoginInput() && !onLoginPath) {
+        if (hasChatComposer || hasStoredToken || hasSessionCookie || welcomeSignal) {
+          return JSON.stringify({ auth: true, loggedOut: false, staleSession: false, pageError: '', typed: typed || phone, email: '', displayName: '已登录账号', avatar: '', quotaText: '', quotaPct: null, quotaDetail: null, pendingHotkey });
+        }
+      }
+      if (isKnownWebProvider && document.readyState === 'complete' &&
+          (onLoginPath || (hasVisibleLoginInput() && !hasChatComposer) ||
+           (loginSignal && !hasChatComposer && !hasStoredToken && !hasSessionCookie))) {
+        return makeLoggedOut(false);
+      }
       return makeLoading();
     }
     if (host === 'doubao.com' || host.endsWith('.doubao.com')) {

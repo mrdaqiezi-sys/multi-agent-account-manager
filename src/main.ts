@@ -31484,6 +31484,14 @@ async function bootstrap(): Promise<void> {
     if (atBottom) setChatScrollTopProgrammatically(container, container.scrollHeight, true);
   };
 
+  // v0.9.14 cold start: fetch the snapshot in parallel with listener
+  // registration instead of serially after ~20 listen() round-trips.
+  const bootSnapshotPromise = withBootTimeout(
+    invoke<ManagerSnapshot>("get_manager_state"),
+    12000,
+    "get_manager_state"
+  );
+  bootSnapshotPromise.catch(() => {});
   await Promise.allSettled([
     withBootTimeout(
       listen<[string, string, string]>("manager-stream-text", ({ payload: [key, id, content] }) => {
@@ -32137,11 +32145,7 @@ async function bootstrap(): Promise<void> {
   });
 
   try {
-    snapshot = await withBootTimeout(
-      invoke<ManagerSnapshot>("get_manager_state"),
-      12000,
-      "get_manager_state"
-    );
+    snapshot = await bootSnapshotPromise;
   } catch (error) {
     renderFatalBootstrapError(error);
     return;
@@ -32150,7 +32154,8 @@ async function bootstrap(): Promise<void> {
   syncAndroidDocumentZoom(clampUiZoomPercent(snapshot.settings.uiZoomPercent));
   applyTheme();
   applyAppearance();
-  await withBootTimeout(syncNativeLanguage(), 2000, "syncNativeLanguage").catch(() => {});
+  // v0.9.14: language sync must not block first paint (was up to 2s serial).
+  void withBootTimeout(syncNativeLanguage(), 2000, "syncNativeLanguage").catch(() => {});
   syncViewModeFromSnapshot(snapshot);
   if (isMobilePlatform(snapshot.platform)) {
     const syncIosViewport = () => {
@@ -32297,7 +32302,11 @@ async function bootstrap(): Promise<void> {
   window.addEventListener("resize", handleDesktopLayoutChange);
   window.visualViewport?.addEventListener("resize", handleDesktopLayoutChange);
   requestAnimationFrame(handleDesktopLayoutChange);
-  void refreshProxyHealth(snapshot.selectedProviderId);
+  const bootIdle = (fn: () => void) => {
+    const ric = (window as unknown as { requestIdleCallback?: (cb: () => void) => void }).requestIdleCallback;
+    if (ric) ric(fn); else window.setTimeout(fn, 800);
+  };
+  bootIdle(() => { void refreshProxyHealth(snapshot!.selectedProviderId); });
   setTimeout(() => {
     void runCheckForUpdates(true);
   }, 3000);
