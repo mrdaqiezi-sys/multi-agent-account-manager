@@ -2005,7 +2005,7 @@ const PROVIDER_LOGOS: Record<string, ProviderLogoSpec> = {
   gemini: { src: "/logos/gemini.svg", fullBleed: true },
 };
 
-const UNSUPPORTED_BUILTIN_PROVIDER_IDS = new Set(["grok", "instinct", "gemini"]);
+const UNSUPPORTED_BUILTIN_PROVIDER_IDS = new Set(["grok", "instinct"]);
 
 function isUnsupportedProvider(provider?: ProviderInfo | null): boolean {
   if (!provider) return false;
@@ -3518,9 +3518,9 @@ let groupStoppingId = "";
 type DesktopChatSortMode = "manual" | "recent";
 function loadDesktopChatSortMode(): DesktopChatSortMode {
   try {
-    return localStorage.getItem(DESKTOP_CHAT_SORT_MODE_KEY) === "manual" ? "manual" : "recent";
+    return localStorage.getItem(DESKTOP_CHAT_SORT_MODE_KEY) === "recent" ? "recent" : "manual";
   } catch {
-    return "recent";
+    return "manual";
   }
 }
 function saveDesktopChatSortMode(mode: DesktopChatSortMode): void {
@@ -3545,19 +3545,8 @@ function loadChatLastTouchMap(): Record<string, number> {
   }
 }
 let chatLastTouchMs: Record<string, number> = loadChatLastTouchMap();
-function touchChatActivity(entryId: string, ts = Date.now()): void {
-  if (!entryId || !Number.isFinite(ts) || ts <= 0) return;
-  if ((chatLastTouchMs[entryId] ?? 0) >= ts) return;
-  chatLastTouchMs[entryId] = ts;
-  const entries = Object.entries(chatLastTouchMs);
-  if (entries.length > 200) {
-    entries.sort((a, b) => b[1] - a[1]);
-    chatLastTouchMs = Object.fromEntries(entries.slice(0, 200));
-  }
-  try {
-    localStorage.setItem(CHAT_LAST_TOUCH_MS_KEY, JSON.stringify(chatLastTouchMs));
-  } catch {}
-}
+// v0.9.14: clicking a chat/rail entry must not reorder the list;
+// activity order comes from real message timestamps only.
 function latestMessageTimestamp(messages?: Array<{ createdAtMs?: number }>): number {
   if (!messages || messages.length === 0) return 0;
   let maxTs = 0;
@@ -19756,11 +19745,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   const openAccountSession = async (targetPid: ProviderId, uuid: string) => {
     if (modal.kind !== "none" || state.conflicts.length > 0) return;
     clearUnreadForTarget(unreadKeyForAccount(targetPid, uuid));
-    touchChatActivity(
-      targetPid === "api" || targetPid === "cli"
-        ? `ext:${uuid}`
-        : `acc:${targetPid}:${uuid}`
-    );
     directTopicsOpen = false;
     if (
       viewMode === "provider" &&
@@ -20599,7 +20583,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       if (!ext) return;
       const pid: ProviderId = ext.kind === "openai_api" ? "api" : "cli";
       clearUnreadForTarget(unreadKeyForAccount(pid, ext.id));
-      touchChatActivity(`ext:${ext.id}`);
       directTopicsOpen = false;
       cueStageError = "";
       viewMode = "provider";
@@ -21473,7 +21456,6 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       const prevActiveGroupId = state.activeGroupId;
       const hadActiveAccount = Boolean(state.activeAccount);
       clearUnreadForTarget(unreadKeyForGroup(gid));
-      touchChatActivity(`group:${gid}`);
       viewMode = "groups";
       if (isMobilePlatform(state.platform)) {
         mobileQuickMenuOpen = false;

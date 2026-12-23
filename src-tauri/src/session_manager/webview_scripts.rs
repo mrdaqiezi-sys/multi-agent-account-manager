@@ -2224,7 +2224,8 @@ pub(super) const IDENTITY_PROBE_JS: &str = r#"(() => {
         host === 'chat.deepseek.com' || host.endsWith('.deepseek.com') ||
         host === 'jimeng.jianying.com' || host.endsWith('.jianying.com') ||
         host === 'app.instinct.com' || host.endsWith('.instinct.com') ||
-        host === 'x.com' || host.endsWith('.x.com') || host.endsWith('.grok.com');
+        host === 'x.com' || host.endsWith('.x.com') || host.endsWith('.grok.com') ||
+        host === 'gemini.google.com';
       const isAuthRedirectHost =
         host.endsWith('.google.com') || host === 'accounts.google.com' ||
         host.endsWith('.apple.com') || host.endsWith('.microsoftonline.com') ||
