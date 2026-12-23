@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dispatch-notification-action"
+description = "Enables the dispatch_notification_action command without any pre-configured scope."
+commands.allow = ["dispatch_notification_action"]
+
+[[permission]]
+identifier = "deny-dispatch-notification-action"
+description = "Denies the dispatch_notification_action command without any pre-configured scope."
+commands.deny = ["dispatch_notification_action"]

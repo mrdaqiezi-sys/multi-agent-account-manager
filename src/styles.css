@@ -9793,6 +9793,43 @@ body,
   gap: 4px;
   cursor: pointer;
   min-width: 0;
+  width: 100%;
+}
+
+.wx-drawer-grid-cell {
+  position: relative;
+  min-width: 0;
+}
+
+.wx-drawer-kick-btn {
+  position: absolute;
+  top: -6px;
+  right: calc(50% - 27px);
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--wx-border);
+  border-radius: 50%;
+  background: var(--wx-card-bg);
+  color: var(--wx-text-sub);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1;
+}
+
+.wx-drawer-kick-btn:hover:not(:disabled) {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #ffffff;
+}
+
+.wx-drawer-kick-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 .wx-drawer-grid-avatar {

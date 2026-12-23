@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dispatch-decide-approval"
+description = "Enables the dispatch_decide_approval command without any pre-configured scope."
+commands.allow = ["dispatch_decide_approval"]
+
+[[permission]]
+identifier = "deny-dispatch-decide-approval"
+description = "Denies the dispatch_decide_approval command without any pre-configured scope."
+commands.deny = ["dispatch_decide_approval"]

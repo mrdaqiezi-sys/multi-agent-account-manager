@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dispatch-update-task"
+description = "Enables the dispatch_update_task command without any pre-configured scope."
+commands.allow = ["dispatch_update_task"]
+
+[[permission]]
+identifier = "deny-dispatch-update-task"
+description = "Denies the dispatch_update_task command without any pre-configured scope."
+commands.deny = ["dispatch_update_task"]

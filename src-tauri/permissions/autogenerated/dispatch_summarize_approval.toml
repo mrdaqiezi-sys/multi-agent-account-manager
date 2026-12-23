@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dispatch-summarize-approval"
+description = "Enables the dispatch_summarize_approval command without any pre-configured scope."
+commands.allow = ["dispatch_summarize_approval"]
+
+[[permission]]
+identifier = "deny-dispatch-summarize-approval"
+description = "Denies the dispatch_summarize_approval command without any pre-configured scope."
+commands.deny = ["dispatch_summarize_approval"]
