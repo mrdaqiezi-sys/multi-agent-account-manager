@@ -170,6 +170,9 @@ export function renderDispatchBackendPanel(): string {
     if (meta.project) projectSet.add(meta.project);
   }
   const loadOf = (wid: string) => loads.get(wid) ?? 0;
+  // Lotus perf pack: cap displayed seat load at capacity (5/4 -> 4/4);
+  // overload insight above still uses the real count.
+  const loadLabel = (w: Worker) => w.capacity > 0 ? `${Math.min(loadOf(w.id), w.capacity)}/${w.capacity}` : "—";
   const count = (st: string) => counts.get(st) ?? 0;
   const total = b.tasks.length;
   const done = count("done");
@@ -281,10 +284,10 @@ export function renderDispatchBackendPanel(): string {
         <span class="dp-person" style="--seat:#FACC15"><i>姚</i><em>${tHtml("姚总 拍板")}</em></span>
         <span class="dp-room">${tHtml("审批")} ${b.approvals.filter(a=>a.status.startsWith("pending")).length} · ${tHtml("日报")} ${b.dailyReports.length}</span></div>
       <div class="dp-floor ${floorView==="all"||floorView==="2"?"":"is-dim"}"><span class="dp-floor-tag">${tHtml("二楼 · 运营")}</span>
-        ${(b.workers.length?b.workers:[]).filter(w=>["baxter","chatgpt","deepseek","libtv"].includes(w.id)).map(w=>`<button class="dp-person" data-dp-seat="${escapeHtml(w.id)}" type="button" style="--seat:${escapeHtml(w.color)}"><i>${escapeHtml([...w.name][0]??"?")}</i><em>${escapeHtml(w.name)} ${loadOf(w.id)}/${w.capacity}</em></button>`).join("")}
+        ${(b.workers.length?b.workers:[]).filter(w=>["baxter","chatgpt","deepseek","libtv"].includes(w.id)).map(w=>`<button class="dp-person" data-dp-seat="${escapeHtml(w.id)}" type="button" style="--seat:${escapeHtml(w.color)}"><i>${escapeHtml([...w.name][0]??"?")}</i><em>${escapeHtml(w.name)} ${loadLabel(w)}</em></button>`).join("")}
         <span class="dp-room">${tHtml("统筹 / 策划 / 编剧 / 视频")}</span></div>
       <div class="dp-floor ${floorView==="all"||floorView==="1"?"":"is-dim"}"><span class="dp-floor-tag">${tHtml("一楼 · 执行")}</span>
-        ${(b.workers.length?b.workers:[]).filter(w=>["lotus","koda","codex","jimeng"].includes(w.id)).map(w=>`<button class="dp-person" data-dp-seat="${escapeHtml(w.id)}" type="button" style="--seat:${escapeHtml(w.color)}"><i>${escapeHtml([...w.name][0]??"?")}</i><em>${escapeHtml(w.name)} ${loadOf(w.id)}/${w.capacity}</em></button>`).join("")}
+        ${(b.workers.length?b.workers:[]).filter(w=>["lotus","koda","codex","jimeng"].includes(w.id)).map(w=>`<button class="dp-person" data-dp-seat="${escapeHtml(w.id)}" type="button" style="--seat:${escapeHtml(w.color)}"><i>${escapeHtml([...w.name][0]??"?")}</i><em>${escapeHtml(w.name)} ${loadLabel(w)}</em></button>`).join("")}
         <span class="dp-room">${tHtml("开发 / 复核 / 代码 / 视觉")} · ${tHtml("进行中")} ${count("running")} · ${tHtml("阻塞")} ${count("blocked")}</span></div>
       <div class="dp-ground">${tHtml("Mr.Y Labs 调度中心")} · ${total} ${tHtml("任务")} · ${completionRate}%</div></div>
     </div>
@@ -299,7 +302,7 @@ export function renderDispatchBackendPanel(): string {
         <span class="dp-avatar" style="background:${escapeHtml(w.color || "#64748B")}">${escapeHtml([...w.name][0] ?? "?")}</span>
         <span class="dp-seat-main"><strong>${escapeHtml(w.name)}${w.role === "boss" ? tHtml(" · 拍板") : ""}</strong>
         <em>${escapeHtml(w.specialty || w.kind)} · ${escapeHtml(w.kind)}</em></span>
-        <span class="dp-seat-load">${w.capacity > 0 ? `${loadOf(w.id)}/${w.capacity}` : "—"}<i class="dp-dot is-${escapeHtml(w.status)}"></i></span>
+        <span class="dp-seat-load">${loadLabel(w)}<i class="dp-dot is-${escapeHtml(w.status)}"></i></span>
       </button>`).join("")}
   </div>
   <div class="dp-smart">
@@ -351,11 +354,11 @@ export function renderDispatchBackendPanel(): string {
     ${COLUMNS.map(([st, label]) => `
       <section class="dp-col is-${st}">
         <header>${escapeHtml(label)}<em>${columnTasks(st).length}</em></header>
-        <div class="dp-col-body">${columnTasks(st).map(taskCard).join("") || `<div class="modal-hint">${tHtml("无任务")}</div>`}</div>
+        <div class="dp-col-body">${columnTasks(st).slice(0,30).map(taskCard).join("") || `<div class="modal-hint">${tHtml("无任务")}</div>`}${columnTasks(st).length>30?`<div class="modal-hint">${tHtml("仅显示前30条，共{0}条，请用搜索/筛选缩小范围", columnTasks(st).length)}</div>`:""}</div>
       </section>`).join("")}
   </div>` : `
   <div class="dp-list">
-    ${filtered.length ? filtered.map((task) => {
+    ${filtered.length ? filtered.slice(0,60).map((task) => {
       const meta = metaOf.get(task.id)!;
       return `<div class="dp-list-row">
         <span class="dp-no">${escapeHtml(taskNo(task.id))}</span>

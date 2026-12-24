@@ -18156,3 +18156,11 @@ html,body,#app{background:var(--app-bg-solid)}
 .dp-side{content-visibility:auto;contain-intrinsic-size:auto 420px}
 .dp-events,.dp-col-body{overscroll-behavior:contain}
 @media (prefers-reduced-motion:reduce){.dp-building{transition:none}}
+
+/* Lotus perf pack: lightweight on small screens — flat floors, no 3D
+   transform/animation cost on phones; desktop keeps the 3D building. */
+@media (max-width:640px){
+  .dp-building{transform:none!important;transition:none;will-change:auto}
+  .dp-floor{transform:none!important;box-shadow:0 4px 8px rgba(2,12,27,.3)}
+  .dp-person i,.dp-person::after{box-shadow:none}
+}
