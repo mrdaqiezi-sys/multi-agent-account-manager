@@ -2,7 +2,7 @@
 // Tauri sidecar, Clash Verge style. Pinned version + SHA-256 verified.
 // mihomo is GPL-3.0; see THIRD_PARTY_NOTICES.md. The binary is renamed to
 // clash-core (upstream asks downstream projects not to use its name).
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, copyFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, copyFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { join, resolve } from "node:path";
@@ -96,8 +96,9 @@ async function fetchBinaryForTarget(target, binDir) {
       } else {
         execFileSync("unzip", ["-oq", archivePath, "-d", tmpDir], { stdio: "inherit" });
       }
-      // zip contains a single .exe named after the archive
-      extracted = join(tmpDir, spec.archive.replace(/\.zip$/, ".exe"));
+      // zip contains a single .exe (name may differ from the archive)
+      const exe = readdirSync(tmpDir, { recursive: true }).find((f) => String(f).toLowerCase().endsWith(".exe"));
+      extracted = exe ? join(tmpDir, String(exe)) : join(tmpDir, spec.archive.replace(/\.zip$/, ".exe"));
     } else {
       extracted = join(tmpDir, "clash-core-bin");
       execFileSync("sh", ["-c", `gzip -dc '${archivePath}' > '${extracted}'`], { stdio: "inherit" });

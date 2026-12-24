@@ -4329,14 +4329,15 @@ mod desktop_runtime {
                 }
               }
               Err(err) => {
+                let is_connect = err.is_connect();
                 final_res = if err.is_timeout() {
                   Err("本地测速响应超时".to_string())
-                } else if err.is_connect() {
+                } else if is_connect {
                   Err("本地测速进程连接失败".to_string())
                 } else {
                   Err(format!("测速请求失败: {}", err.without_url()))
                 };
-                if err.is_connect() {
+                if is_connect {
                   break;
                 }
               }
