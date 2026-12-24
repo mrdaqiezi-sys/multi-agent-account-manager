@@ -18015,3 +18015,65 @@ html,body,#app{background:var(--app-bg-solid)}
   .dp-person em{font-size:10px;max-width:64px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .dp-room{width:auto;margin-left:auto;font-size:11px}
 }
+
+/* 聊天窗口打开失败刷新界面（三端：Win/Mac/安卓共用） */
+.chat-open-error-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 940;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(20px, env(safe-area-inset-top)) 20px max(20px, env(safe-area-inset-bottom));
+  box-sizing: border-box;
+  background: rgba(15, 23, 42, 0.42);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  animation: maam-fade-in 0.16s ease-out;
+}
+.chat-open-error-card {
+  width: 100%;
+  max-width: 440px;
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+  box-sizing: border-box;
+  background: var(--wx-panel-bg, #fff);
+  color: var(--wx-text, #1f2937);
+  border: 1px solid var(--wx-border, rgba(15, 23, 42, 0.12));
+  border-radius: 18px;
+  padding: 26px 24px 22px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28);
+  text-align: center;
+}
+.chat-open-error-icon {
+  width: 52px;
+  height: 52px;
+  margin: 0 auto 14px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(239, 68, 68, 0.12);
+  color: #ef4444;
+}
+.chat-open-error-icon svg { width: 26px; height: 26px; }
+.chat-open-error-title { font-size: 17px; font-weight: 700; margin-bottom: 8px; }
+.chat-open-error-desc { font-size: 13px; line-height: 1.6; color: var(--wx-text-sub, #6b7280); margin-bottom: 14px; }
+.chat-open-error-detail {
+  margin: 0 0 18px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(220, 38, 38, 0.08);
+  color: #b91c1c;
+  font-size: 12px;
+  line-height: 1.55;
+  text-align: left;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.chat-open-error-actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+.chat-open-error-actions .btn { min-height: 40px; padding: 0 18px; }
+@media (max-width: 640px) {
+  .chat-open-error-actions { flex-direction: column; }
+  .chat-open-error-actions .btn { width: 100%; min-height: 46px; font-size: 15px; }
+}

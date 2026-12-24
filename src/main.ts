@@ -1884,6 +1884,16 @@ function renderUnreadBadgeHtml(count: number, cls = "wx-unread-badge"): string {
 let cueStageBusy = false;
 let cueTokenDraft = "";
 let cueStageError = "";
+// 姚总要求：出错无法正常打开聊天窗口时，出现刷新界面/按钮（三端共用）。
+// 记录失败的打开/刷新操作，点「刷新」重试原操作；成功后自动消失。
+type ChatOpenErrorState = {
+  message: string;
+  cmd: string;
+  args: Record<string, unknown>;
+  optimisticTarget: AccountKey | null;
+  busy: boolean;
+};
+let chatOpenError: ChatOpenErrorState | null = null;
 let cueShowTokenPaste = false;
 let cueDirectSending = false;
 let dotCallbackDraft = "";
@@ -4033,6 +4043,7 @@ function waitNextFramePainted(): Promise<void> {
 
 function computeDesktopOverlayShouldHide(): boolean {
   return (
+    chatOpenError !== null ||
     modal.kind !== "none" ||
     hasActiveExtensionModal() ||
     Boolean(findDesktopExtensionTab(desktopTab)?.hidesNativeWebview) ||
@@ -4361,6 +4372,26 @@ function renderDesktopNoticeToast(state: ManagerSnapshot): string {
       <span class="wx-top-toast-dot" aria-hidden="true"></span>
       <span class="wx-top-toast-text" title="${escapeHtml(text)}">${escapeHtml(text)}</span>
       <button id="dismiss-notice-btn" class="wx-top-toast-close" type="button" title="${tHtml("关闭提示")}" aria-label="${tHtml("关闭提示")}">×</button>
+    </div>
+  `;
+}
+
+function renderChatOpenErrorOverlay(): string {
+  if (!chatOpenError) return "";
+  const busy = chatOpenError.busy;
+  return `
+    <div class="chat-open-error-overlay" role="alertdialog" aria-modal="true" aria-label="${tHtml("无法打开聊天窗口")}">
+      <div class="chat-open-error-card">
+        <div class="chat-open-error-icon" aria-hidden="true">${ICON_REFRESH}</div>
+        <div class="chat-open-error-title">${tHtml("无法打开聊天窗口")}</div>
+        <div class="chat-open-error-desc">${tHtml("打开聊天时出错了，点刷新重新加载这个聊天窗口。")}</div>
+        <pre class="chat-open-error-detail">${escapeHtml(tBackend(chatOpenError.message))}</pre>
+        <div class="chat-open-error-actions">
+          <button id="chat-open-error-refresh-btn" class="btn primary" type="button" ${busy ? "disabled" : ""}>${busy ? tHtml("刷新中...") : tHtml("刷新")}</button>
+          <button id="chat-open-error-reload-app-btn" class="btn" type="button" ${busy ? "disabled" : ""}>${tHtml("刷新整个应用")}</button>
+          <button id="chat-open-error-close-btn" class="btn" type="button" ${busy ? "disabled" : ""}>${tHtml("关闭")}</button>
+        </div>
+      </div>
     </div>
   `;
 }
@@ -9795,8 +9826,13 @@ async function callCommand(
       restoreScrollPosition();
     }
     try {
-      const nextSnap = await invoke<ManagerSnapshot>(cmd, args);
+      const nextSnap = await withBootTimeout(
+        invoke<ManagerSnapshot>(cmd, args),
+        30000,
+        cmd
+      );
       if (myGen !== navSwitchGen) return true;
+      chatOpenError = null;
       if (acceptSnapshot(nextSnap)) {
         syncViewModeFromSnapshot(snapshot!);
       }
@@ -9804,6 +9840,15 @@ async function callCommand(
     } catch (err) {
       if (myGen === navSwitchGen && snapshot) {
         snapshot = { ...snapshot, notice: String(err) };
+        chatOpenError = {
+          message: /timed out/i.test(String(err))
+            ? t("打开聊天超时，请点刷新重试")
+            : String(err),
+          cmd,
+          args: { ...args },
+          optimisticTarget,
+          busy: false,
+        };
       }
       return false;
     } finally {
@@ -9853,13 +9898,30 @@ async function callCommand(
     restoreScrollPosition();
   }
   try {
-    const nextSnap = await invoke<ManagerSnapshot>(cmd, args);
+    const nextSnap =
+      cmd === "reload_account"
+        ? await withBootTimeout(invoke<ManagerSnapshot>(cmd, args), 30000, cmd)
+        : await invoke<ManagerSnapshot>(cmd, args);
+    if (cmd === "reload_account") chatOpenError = null;
     if (acceptSnapshot(nextSnap)) {
       syncViewModeFromSnapshot(snapshot!);
     }
     return true;
   } catch (err) {
-    if (
+    if (cmd === "reload_account") {
+      chatOpenError = {
+        message: /timed out/i.test(String(err))
+          ? t("打开聊天超时，请点刷新重试")
+          : String(err),
+        cmd,
+        args: { ...args },
+        optimisticTarget,
+        busy: false,
+      };
+      if (snapshot) {
+        snapshot = { ...snapshot, notice: String(err) };
+      }
+    } else if (
       (cmd === "add_account" && modal.kind === "add") ||
       (cmd === "rename_account" && modal.kind === "rename") ||
       (cmd === "clear_account_data" && modal.kind === "rename") ||
@@ -19368,6 +19430,7 @@ function render(): void {
           </div>
           ${renderGroupRightStage(snapshot)}
           ${renderDesktopNoticeToast(snapshot)}
+          ${renderChatOpenErrorOverlay()}
           ${renderDownloadToast()}
           ${renderModal(snapshot, provider)}
         </div>
@@ -19410,6 +19473,7 @@ function render(): void {
             </button>
           </nav>
           ${renderDesktopNoticeToast(snapshot)}
+          ${renderChatOpenErrorOverlay()}
           ${renderDownloadToast()}
           ${renderModal(snapshot, provider)}
         </div>
@@ -19488,6 +19552,7 @@ function render(): void {
         </div>
         ${renderDesktopControlFloatingBar()}
         ${renderDesktopNoticeToast(snapshot)}
+        ${renderChatOpenErrorOverlay()}
         ${renderDownloadToast()}
         ${renderModal(snapshot, provider)}
       </div>
@@ -19497,6 +19562,7 @@ function render(): void {
   }
 
   bindEvents(snapshot, provider);
+  syncDesktopOverlayActive();
   if (!isMobilePlatform(snapshot.platform)) {
     if (!isLiquidPerfMode()) ensureGooFilter();
     attachLiquidLens(
@@ -27400,6 +27466,30 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   document.querySelector("#dismiss-notice-btn")?.addEventListener("click", () => {
     dismissDesktopNoticeNow();
+  });
+
+  document.querySelector("#chat-open-error-refresh-btn")?.addEventListener("click", async () => {
+    const cur = chatOpenError;
+    if (!cur || cur.busy) return;
+    cur.busy = true;
+    render();
+    const ok = await callCommand(cur.cmd, { ...cur.args }, cur.optimisticTarget);
+    if (ok) {
+      chatOpenError = null;
+      syncDesktopOverlayActive();
+      render();
+    } else if (chatOpenError) {
+      chatOpenError.busy = false;
+      render();
+    }
+  });
+  document.querySelector("#chat-open-error-reload-app-btn")?.addEventListener("click", () => {
+    window.location.reload();
+  });
+  document.querySelector("#chat-open-error-close-btn")?.addEventListener("click", () => {
+    chatOpenError = null;
+    syncDesktopOverlayActive();
+    render();
   });
 
   const topToastEl = document.querySelector("#wx-top-toast");
