@@ -67,7 +67,7 @@ export async function loadDispatchBoard(rerender: () => void): Promise<void> {
   if (loading) return;
   loading = true;
   try {
-    board = await invoke<Board>("dispatch_get_board");
+    board = await Promise.race([invoke<Board>("dispatch_get_board"), new Promise<never>((_, rej) => setTimeout(() => rej(new Error("调度台加载超时，请关闭后重试")), 15000))]);
     boardError = "";
   } catch (e) {
     boardError = String(e);
@@ -135,7 +135,8 @@ export function renderDispatchBackendPanel(): string {
       <div class="modal-hint">${tHtml("后端不可用：{0}（调度台单一数据源为后端 SQLite，未降级为本地模拟）", escapeHtml(boardError))}</div>`;
   }
   if (!board) {
-    return `<div class="dp-head"><div class="modal-title">${tHtml("AI 可视化调度台")}</div></div>
+    return `<div class="dp-head"><div class="modal-title">${tHtml("AI 可视化调度台")}</div>
+      <button id="modal-cancel-btn" class="btn" type="button">${tHtml("关闭")}</button></div>
       <div class="modal-hint">${tHtml("加载中…")}</div>`;
   }
   const b = board;
@@ -245,7 +246,7 @@ export function renderDispatchBackendPanel(): string {
       <span class="dp-3d-nav">
         ${([["all","全景"],["1","一楼 · 执行"],["2","二楼 · 运营"],["boss","姚总"]] as const).map(([v,l])=>`<button class="mini-btn ${floorView===v?"primary-text":""}" data-dp-floor="${v}" type="button">${tHtml(l)}</button>`).join("")}
       </span></div>
-    <div class="dp-building">
+    <div class="dp-scene"><div class="dp-building">
       <div class="dp-floor dp-floor-boss ${floorView==="all"||floorView==="boss"?"":"is-dim"}"><span class="dp-floor-tag">${tHtml("姚总 · 总裁办公室")}</span>
         <span class="dp-person" style="--seat:#FACC15"><i>姚</i><em>${tHtml("姚总 拍板")}</em></span>
         <span class="dp-room">${tHtml("审批")} ${b.approvals.filter(a=>a.status.startsWith("pending")).length} · ${tHtml("日报")} ${b.dailyReports.length}</span></div>
@@ -255,7 +256,7 @@ export function renderDispatchBackendPanel(): string {
       <div class="dp-floor ${floorView==="all"||floorView==="1"?"":"is-dim"}"><span class="dp-floor-tag">${tHtml("一楼 · 执行")}</span>
         ${(b.workers.length?b.workers:[]).filter(w=>["lotus","koda","codex","jimeng"].includes(w.id)).map(w=>`<button class="dp-person" data-dp-seat="${escapeHtml(w.id)}" type="button" style="--seat:${escapeHtml(w.color)}"><i>${escapeHtml([...w.name][0]??"?")}</i><em>${escapeHtml(w.name)} ${loadOf(w.id)}/${w.capacity}</em></button>`).join("")}
         <span class="dp-room">${tHtml("开发 / 复核 / 代码 / 视觉")} · ${tHtml("进行中")} ${count("running")} · ${tHtml("阻塞")} ${count("blocked")}</span></div>
-      <div class="dp-ground">${tHtml("Mr.Y Labs 调度中心")} · ${total} ${tHtml("任务")} · ${completionRate}%</div>
+      <div class="dp-ground">${tHtml("Mr.Y Labs 调度中心")} · ${total} ${tHtml("任务")} · ${completionRate}%</div></div>
     </div>
   </div>
   <div class="dp-metrics">
