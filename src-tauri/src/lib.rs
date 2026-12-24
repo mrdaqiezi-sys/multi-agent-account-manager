@@ -1606,7 +1606,7 @@ async fn save_proxy_pool(
   enable_ipv6: Option<bool>,
 ) -> Result<ManagerSnapshot, String> {
   if webview.label() != "manager" {
-    return Err("仅账号管理页可以配置代理池".to_string());
+    return Err("仅账号管理页可以配置Clash".to_string());
   }
   mgr
     .save_proxy_pool(
@@ -1651,7 +1651,7 @@ async fn delete_proxy_pool(
   pool_id: String,
 ) -> Result<ManagerSnapshot, String> {
   if webview.label() != "manager" {
-    return Err("仅账号管理页可以删除代理池".to_string());
+    return Err("仅账号管理页可以删除Clash".to_string());
   }
   mgr.delete_proxy_pool(&app, &pool_id).await
 }
@@ -1669,7 +1669,7 @@ async fn test_proxy_pool(
   enable_ipv6: Option<bool>,
 ) -> Result<Vec<session_manager::ProxyPoolNodeTestResult>, String> {
   if webview.label() != "manager" {
-    return Err("仅账号管理页可以测速代理池".to_string());
+    return Err("仅账号管理页可以测速Clash".to_string());
   }
   mgr
     .test_proxy_pool(

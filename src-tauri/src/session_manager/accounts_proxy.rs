@@ -212,7 +212,7 @@ impl SessionManager {
 
       if let Some(ref pid) = clean_pool_id {
         if !locked.store.proxy_pools.iter().any(|p| &p.id == pid) {
-          return Err("所选代理池不存在".to_string());
+          return Err("所选Clash不存在".to_string());
         }
       }
 
@@ -447,14 +447,14 @@ impl SessionManager {
             .proxy_pools
             .iter()
             .find(|p| p.id == pool_id)
-            .ok_or_else(|| "所选代理池不存在".to_string())?;
+            .ok_or_else(|| "所选Clash不存在".to_string())?;
           if let Some(pref_id) = clean_pref_node_id {
             if let Some(reason) = crate::singbox_sidecar::get_skipped_pool_node_reason(pool_id, pref_id) {
               return Err(format!("所选节点未通过 sing-box 校验：{reason}"));
             }
             if let Some(sub_node) = pool.subscription_nodes.iter().find(|n| n.id == pref_id) {
               if !sub_node.enabled {
-                return Err("所选节点当前未启用，请先在代理池中勾选并保存".to_string());
+                return Err("所选节点当前未启用，请先在Clash中勾选并保存".to_string());
               }
               PoolProbeResolution::TempSubNode {
                 pool_name: pool.name.clone(),
@@ -463,12 +463,12 @@ impl SessionManager {
                 enable_ipv6: locked.store.settings.relay_proxy.enable_ipv6,
               }
             } else {
-              return Err("所选指定节点不在当前代理池中，请重新选择或保存代理池".to_string());
+              return Err("所选指定节点不在当前Clash中，请重新选择或保存Clash".to_string());
             }
           } else if pool.subscription_nodes.iter().any(|n| n.enabled) {
             PoolProbeResolution::NeedsRuntimeSync
           } else {
-            return Err("所选代理池内没有可用节点（如已勾选订阅节点请先保存代理池）".to_string());
+            return Err("所选Clash内没有可用节点（如已勾选订阅节点请先保存Clash）".to_string());
           }
         }
       };
@@ -496,7 +496,7 @@ impl SessionManager {
           self.sync_singbox_runtime(app).await?;
           let locked = self.inner.lock().await;
           let Some(item) = resolve_candidate(&locked.store)? else {
-            return Err("所选代理池内没有可用节点（如已勾选订阅节点请先保存代理池）".to_string());
+            return Err("所选Clash内没有可用节点（如已勾选订阅节点请先保存Clash）".to_string());
           };
           Some(item)
         }
@@ -642,7 +642,7 @@ impl SessionManager {
         .await;
       }
       if !is_socks5_single || sys_pre_proxy.is_none() {
-        return Err("请先在「代理池」中启用并配置全局前置线路代理（SOCKS5 模式未配置前置时可关闭此项以默认走系统代理）".to_string());
+        return Err("请先在「Clash」中启用并配置全局前置线路代理（SOCKS5 模式未配置前置时可关闭此项以默认走系统代理）".to_string());
       }
     }
 
@@ -748,7 +748,7 @@ impl SessionManager {
         }
       } else {
         if !locked.store.proxy_pools.iter().any(|p| p.id == clean_pid) {
-          return Err("所选代理池不存在".to_string());
+          return Err("所选Clash不存在".to_string());
         }
         updated.proxy_pool_id = Some(clean_pid.to_string());
         updated.proxy_url = None;
@@ -881,7 +881,7 @@ impl SessionManager {
   ) -> Result<ManagerSnapshot, String> {
     let name = raw_name.trim();
     if name.is_empty() {
-      return Err("代理池名称不能为空".to_string());
+      return Err("Clash名称不能为空".to_string());
     }
     let has_nonempty_manual = raw_proxies
       .iter()
@@ -1286,14 +1286,14 @@ impl SessionManager {
     };
 
     if enabled && clean_pool_id.is_none() && clean_manual_url.is_none() {
-      return Err("启用前置线路中转时，请选择代理池节点或填写有效代理地址".to_string());
+      return Err("启用前置线路中转时，请选择Clash节点或填写有效代理地址".to_string());
     }
 
     let snap = {
       let mut locked = self.inner.lock().await;
       if let Some(ref pid) = clean_pool_id {
         if !locked.store.proxy_pools.iter().any(|p| &p.id == pid) {
-          return Err("所选前置代理池不存在".to_string());
+          return Err("所选前置Clash不存在".to_string());
         }
       }
       let next_bypass = bypass_tun.unwrap_or(locked.store.settings.relay_proxy.bypass_tun);
@@ -1310,7 +1310,7 @@ impl SessionManager {
         && crate::singbox_sidecar::resolve_relay_outbound(&next_cfg, &locked.store.proxy_pools)
           .is_none()
       {
-        return Err("所选前置线路节点无效或当前代理池暂无可用节点".to_string());
+        return Err("所选前置线路节点无效或当前Clash暂无可用节点".to_string());
       }
       let prev = locked.store.settings.relay_proxy.clone();
       locked.store.settings.relay_proxy = next_cfg;
@@ -1584,7 +1584,7 @@ impl SessionManager {
               .as_deref()
               .and_then(|k| result_map.get(k))
               .cloned()
-              .unwrap_or((false, None, "绑定的代理池或指定节点不可用".to_string()));
+              .unwrap_or((false, None, "绑定的Clash或指定节点不可用".to_string()));
             out.push(AccountProxyHealthResult {
               provider_id: acc.provider_id,
               uuid: acc.uuid,
@@ -1674,7 +1674,7 @@ impl SessionManager {
             .unwrap_or_default();
           let message = if ok {
             format!(
-              "{route_prefix}代理池「{}」可用 ({}/{} 节点 · {}ms)",
+              "{route_prefix}Clash「{}」可用 ({}/{} 节点 · {}ms)",
               pool.name,
               ok_count,
               total_nodes,
@@ -1682,7 +1682,7 @@ impl SessionManager {
             )
           } else {
             format!(
-              "{route_prefix}代理池「{}」全部节点不可用：{}",
+              "{route_prefix}Clash「{}」全部节点不可用：{}",
               pool.name,
               first_err.unwrap_or_else(|| "连接失败".to_string())
             )

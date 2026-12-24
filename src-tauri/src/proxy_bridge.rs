@@ -415,10 +415,10 @@ pub fn resolve_pool_http_proxy(
   dynamic_rotating: bool,
 ) -> Result<url::Url, String> {
   if proxies.is_empty() {
-    return Err("代理池内没有可用节点，已阻止直连".to_string());
+    return Err("Clash内没有可用节点，已阻止直连".to_string());
   }
   let map = POOL_ACCOUNT_MAP.get_or_init(|| Mutex::new(HashMap::new()));
-  let mut guard = map.lock().map_err(|_| "代理池路由锁异常".to_string())?;
+  let mut guard = map.lock().map_err(|_| "Clash路由锁异常".to_string())?;
   if let Some((local_url, state_arc, dyn_flag, alive, last_checked_ms, _)) = guard.get(account_uuid) {
     #[cfg_attr(not(target_os = "ios"), allow(unused_mut))]
     let mut still_alive = alive.load(Ordering::Acquire);
@@ -470,13 +470,13 @@ pub fn resolve_pool_http_proxy(
   }
 
   let std_listener = std::net::TcpListener::bind("127.0.0.1:0")
-    .map_err(|e| format!("启动代理池本地路由失败: {e}"))?;
+    .map_err(|e| format!("启动Clash本地路由失败: {e}"))?;
   std_listener
     .set_nonblocking(true)
-    .map_err(|e| format!("配置代理池监听失败: {e}"))?;
+    .map_err(|e| format!("配置Clash监听失败: {e}"))?;
   let local_addr = std_listener
     .local_addr()
-    .map_err(|e| format!("获取代理池端口失败: {e}"))?;
+    .map_err(|e| format!("获取Clash端口失败: {e}"))?;
   let (proxy_user, proxy_pass) = random_local_proxy_credentials();
   let local_url = local_proxy_url(local_addr.port(), &proxy_user, &proxy_pass)?;
   let expected_auth = expected_proxy_auth(&proxy_user, &proxy_pass);
@@ -1716,13 +1716,13 @@ async fn handle_pool_client(mut client: TcpStream, state: Arc<RwLock<PoolRouteSt
 
   if !proxy_authorized(head_str, expected_auth) {
     reject_unauthorized_proxy_client(&mut client).await;
-    return Err("代理池本地入口鉴权失败，已拒绝未授权本地进程".to_string());
+    return Err("Clash本地入口鉴权失败，已拒绝未授权本地进程".to_string());
   }
   if reject_private_proxy_target(method, target) {
     let _ = client
       .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
       .await;
-    return Err("代理池拒绝私网/回环目标".to_string());
+    return Err("Clash拒绝私网/回环目标".to_string());
   }
 
   let (candidates, proxies_snapshot) = {
@@ -1734,7 +1734,7 @@ async fn handle_pool_client(mut client: TcpStream, state: Arc<RwLock<PoolRouteSt
     let _ = client
       .write_all(b"HTTP/1.1 502 Bad Gateway\r\nX-Proxy-Pool-Error: all-upstreams-unavailable\r\n\r\n")
       .await;
-    return Err("代理池内所有节点均不可用，已拦截直连".to_string());
+    return Err("Clash内所有节点均不可用，已拦截直连".to_string());
   }
 
   let capped_candidates: Vec<usize> = candidates.into_iter().take(4).collect();
@@ -1771,7 +1771,7 @@ async fn handle_pool_client(mut client: TcpStream, state: Arc<RwLock<PoolRouteSt
   let _ = client
     .write_all(b"HTTP/1.1 502 Bad Gateway\r\nX-Proxy-Pool-Error: failover-exhausted\r\n\r\n")
     .await;
-  Err("代理池节点连接全部失败，已阻止直连".to_string())
+  Err("Clash节点连接全部失败，已阻止直连".to_string())
 }
 
 #[cfg(test)]

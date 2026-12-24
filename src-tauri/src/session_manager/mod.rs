@@ -2827,7 +2827,7 @@ impl SessionManager {
         )?;
         return Ok(Some(local_url));
       }
-      return Err("绑定的代理池没有可用节点".to_string());
+      return Err("绑定的Clash没有可用节点".to_string());
     }
     if let Some(raw_proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
       let expanded = platform::resolve_proxy_url_template_with_session(
@@ -2872,9 +2872,9 @@ impl SessionManager {
         return Ok(Some(local_url));
       }
       if let Some(err) = crate::singbox_sidecar::last_sync_error() {
-        return Err(format!("代理池内核未就绪，已阻止直连（{err}）"));
+        return Err(format!("Clash内核未就绪，已阻止直连（{err}）"));
       }
-      return Err("绑定的代理池或指定节点不可用，已阻止直连".to_string());
+      return Err("绑定的Clash或指定节点不可用，已阻止直连".to_string());
     }
     let resolved_single = platform::resolve_proxy_url_template_with_session(
       account.proxy_url.as_deref().unwrap_or_default(),

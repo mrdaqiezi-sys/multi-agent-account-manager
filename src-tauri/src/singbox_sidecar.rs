@@ -4489,7 +4489,7 @@ mod desktop_runtime {
           && !allow_skip_cert_verify
         {
           *msg = format!(
-            "{msg}（证书校验失败：如节点需 skip-cert-verify，请开启代理池内「允许跳过证书校验」开关后重试）"
+            "{msg}（证书校验失败：如节点需 skip-cert-verify，请开启Clash内「允许跳过证书校验」开关后重试）"
           );
         }
       }

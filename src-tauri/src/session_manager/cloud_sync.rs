@@ -1746,10 +1746,10 @@ impl SessionManager {
         notice.push_str("，已恢复全量配置（大脑 / MCP / 网关 / 偏好）");
       }
       if merged_proxy_pools > 0 {
-        notice.push_str(&format!("，合并 {} 个代理池", merged_proxy_pools));
+        notice.push_str(&format!("，合并 {} 个Clash", merged_proxy_pools));
       }
       if let Some(error) = proxy_sync_error {
-        notice.push_str(&format!("，代理池启动失败（{error}）"));
+        notice.push_str(&format!("，Clash启动失败（{error}）"));
       }
       if skipped_cookie_accounts > 0 {
         let reason = first_cookie_err.unwrap_or_else(|| "未知错误".to_string());

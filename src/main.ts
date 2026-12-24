@@ -6499,7 +6499,7 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
         <span class="glass-topbar-title">Mr.Y Labs</span>
         <div class="lg-topbar-nav-chips">
           <button class="lg-topbar-chip ${desktopTab === "contacts" ? "active" : ""}" data-desktop-tab="contacts" type="button">${tHtml("通讯录")}</button>
-          <button class="lg-topbar-chip ${desktopTab === "pools" ? "active" : ""}" data-desktop-tab="pools" type="button">${tHtml("代理池")}</button>
+          <button class="lg-topbar-chip ${desktopTab === "pools" ? "active" : ""}" data-desktop-tab="pools" type="button">${tHtml("Clash")}</button>
           <button class="lg-topbar-chip ${desktopTab === "notes" ? "active" : ""}" data-desktop-tab="notes" type="button">${tHtml("笔记本")}</button>
           <button id="open-dispatch-btn" class="lg-topbar-chip ${modal.kind === "dispatch" ? "active" : ""}" type="button" title="${tHtml("AI 调度台：席位 / 任务 / 进度")}">${tHtml("调度台")}</button>
           <button id="open-server-control-btn" class="lg-topbar-chip ${modal.kind === "server-control" ? "active" : ""}" type="button" title="${tHtml("服务器控制面板（需登录 Mr.Y Labs 账号）")}">${tHtml("服务器")}</button>
@@ -7075,8 +7075,8 @@ function renderDesktopContactsTab(
                             const poolSummary = resolveAccountPoolSummary(state, acc);
                             const poolRouteText = poolSummary
                               ? poolSummary.pinnedNodeName
-                                ? t("池:{0}·{1}", poolSummary.poolName, poolSummary.pinnedNodeName)
-                                : t("池:{0}", poolSummary.poolName)
+                                ? t("Clash:{0}·{1}", poolSummary.poolName, poolSummary.pinnedNodeName)
+                                : t("Clash:{0}", poolSummary.poolName)
                               : acc.proxyUrl
                                 ? t("独立代理")
                                 : "";
@@ -7291,16 +7291,16 @@ function renderDesktopPoolsTab(state: ManagerSnapshot, query: string): string {
     <div class="wx-pools-col">
       <div class="wx-pools-head-card">
         <div>
-          <div class="wx-pools-title">${tHtml("全局代理池")}</div>
-          <div class="wx-pools-sub">${tHtml("共 {0} 个代理池 · 自动健康检查与轮询隔离", pools.length)}</div>
+          <div class="wx-pools-title">${tHtml("Clash 内置代理")}</div>
+          <div class="wx-pools-sub">${tHtml("共 {0} 个 Clash 配置 · 订阅节点走 Clash 内核", pools.length)}</div>
         </div>
-        <button id="proxy-pool-btn" class="wx-pill-btn primary" type="button">${tHtml("管理代理池")}</button>
+        <button id="proxy-pool-btn" class="wx-pill-btn primary" type="button">${tHtml("打开 Clash")}</button>
       </div>
       ${
         filtered.length === 0
           ? `<div class="wx-empty-col">
-               <div class="wx-empty-text">${q ? t("未找到匹配的代理池") : t("尚未创建代理池")}</div>
-               <button class="wx-pill-btn primary" data-desktop-quick-action="proxy-pool-create" type="button">${tHtml("+ 新建代理池")}</button>
+               <div class="wx-empty-text">${q ? t("未找到匹配的 Clash 配置") : t("尚未导入 Clash 订阅")}</div>
+               <button class="wx-pill-btn primary" data-desktop-quick-action="proxy-pool-create" type="button">${tHtml("+ 导入 Clash 订阅")}</button>
              </div>`
           : `<div class="wx-pool-list">
               ${filtered
@@ -7440,7 +7440,7 @@ function renderDesktopMiddleColumn(state: ManagerSnapshot, provider: ProviderInf
           ? t("搜索平台、账号、代理...")
           : desktopTab === "notes"
             ? t("搜索笔记标题、正文或标签...")
-            : t("搜索代理池或节点...");
+            : t("搜索 Clash 配置或节点...");
 
   let plusTitle = t("快速新建");
   if (extTab && extCtx) {
@@ -7448,7 +7448,7 @@ function renderDesktopMiddleColumn(state: ManagerSnapshot, provider: ProviderInf
   } else if (desktopTab === "notes") {
     plusTitle = t("新建笔记");
   } else if (desktopTab === "pools") {
-    plusTitle = t("新建代理池");
+    plusTitle = t("新建 Clash 配置");
   } else if (desktopTab === "chats") {
     const effective = resolveEffectiveChatFilter(buildChatPlatformFilterPills(state));
     if (effective === "group") {
@@ -7866,8 +7866,8 @@ function renderDesktopStageArea(
     const poolSummary = resolveAccountPoolSummary(state, activeAcc);
     const routeLabel = poolSummary
       ? poolSummary.pinnedNodeName
-        ? t("代理池: {0} · {1}", poolSummary.poolName, poolSummary.pinnedNodeName)
-        : t("代理池: {0}", poolSummary.poolName)
+        ? t("Clash: {0} · {1}", poolSummary.poolName, poolSummary.pinnedNodeName)
+        : t("Clash: {0}", poolSummary.poolName)
       : activeAcc.proxyUrl
         ? t("独立代理")
         : "";
@@ -10208,7 +10208,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                     <button class="mini-link-btn" data-welfare-copy="${escapeHtml(nodeUrl)}" type="button">${tHtml("复制")}</button>
                   </div>
                   <div class="welfare-win-actions" style="margin-top:8px">
-                    <button class="btn primary mini-test-btn" data-welfare-import-proxy="${escapeHtml(w.id)}" type="button">${tHtml("一键导入代理池")}</button>
+                    <button class="btn primary mini-test-btn" data-welfare-import-proxy="${escapeHtml(w.id)}" type="button">${tHtml("一键导入 Clash")}</button>
                   </div>
                 `
                 : `<div class="modal-hint" style="margin:0">${tHtml("暂无节点内容，请联系管理员核对")}</div>`
@@ -10588,7 +10588,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               modal.accountPickerExpanded
                 ? `
               <div class="sync-account-picker-actions">
-                <button id="sync-account-select-all" class="mini-btn" type="button" ${busyAny ? "disabled" : ""}>${tHtml("全选")}</button>
+                <button id="sync-account-select-all" class="mini-btn" type="button" ${busyAny ? "disabled" : ""}>${tHtml("绑定全部平台账号")}</button>
                 <button id="sync-account-select-none" class="mini-btn" type="button" ${busyAny ? "disabled" : ""}>${tHtml("清空")}</button>
               </div>
               <div class="sync-account-picker-list">
@@ -10814,7 +10814,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             </label>
             <label class="sync-relay-toggle">
               <input id="sync-webdav-auto-full" type="checkbox" ${modal.webdavAutoIncludeFullConfig ? "checked" : ""} ${busyAny ? "disabled" : ""} />
-              <span>${tHtml("后台自动备份包含全量配置（Cookie + 内置大脑 + MCP + 网关 / IM + 代理池）")}</span>
+              <span>${tHtml("后台自动备份包含全量配置（Cookie + 内置大脑 + MCP + 网关 / IM + Clash）")}</span>
             </label>
             <div class="sync-inline-row">
               <input id="sync-webdav-sync-pass" class="modal-input" type="password" maxlength="128" placeholder="${tHtml("设置端到端加密口令（至少 4 位，本机加密不传服务端）")}" value="${escapeHtml(modal.webdavSyncPassDraft)}" autocomplete="off" ${busyAny ? "disabled" : ""} />
@@ -10897,7 +10897,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             </label>
             <label class="sync-relay-toggle">
               <input id="sync-webdav-auto-full" type="checkbox" ${modal.webdavAutoIncludeFullConfig ? "checked" : ""} ${busyAny ? "disabled" : ""} />
-              <span>${tHtml("后台自动备份包含全量配置（Cookie + 内置大脑 + MCP + 网关 / IM + 代理池）")}</span>
+              <span>${tHtml("后台自动备份包含全量配置（Cookie + 内置大脑 + MCP + 网关 / IM + Clash）")}</span>
             </label>
             <div class="sync-inline-row">
               <input id="sync-webdav-sync-pass" class="modal-input" type="password" maxlength="128" placeholder="${tHtml("端到端加密口令（至少 4 位，本机加密不传服务端）")}" value="${escapeHtml(modal.webdavSyncPassDraft)}" autocomplete="off" ${busyAny ? "disabled" : ""} />
@@ -10980,7 +10980,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             </label>
             <label class="sync-relay-toggle">
               <input id="sync-webdav-auto-proxy" type="checkbox" ${modal.webdavAutoIncludeProxy ? "checked" : ""} ${busyAny ? "disabled" : ""} />
-              <span>${tHtml("自动同步中包含代理与代理池配置")}</span>
+              <span>${tHtml("自动同步中包含代理与 Clash 配置")}</span>
             </label>
             <label class="sync-relay-toggle">
               <input id="sync-webdav-auto-full" type="checkbox" ${modal.webdavAutoIncludeFullConfig ? "checked" : ""} ${busyAny ? "disabled" : ""} />
@@ -11115,18 +11115,18 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           </div>
           <label class="sync-relay-toggle">
             <input id="sync-full-config-toggle" type="checkbox" ${modal.includeFullConfig ? "checked" : ""} ${busyAny ? "disabled" : ""} />
-            <span>${tHtml("一键全量备份 / 恢复（总开关：Cookie 登录态 + 内置大脑 + MCP + 网关 / IM + 代理池 + 应用设置）")}</span>
+            <span>${tHtml("一键全量备份 / 恢复（总开关：Cookie 登录态 + 内置大脑 + MCP + 网关 / IM + Clash + 应用设置）")}</span>
           </label>
           <label class="sync-relay-toggle">
             <input id="sync-include-proxy-toggle" type="checkbox" ${(modal.includeProxy || modal.includeFullConfig) ? "checked" : ""} ${(busyAny || modal.includeFullConfig) ? "disabled" : ""} />
-            <span>${modal.includeFullConfig ? tHtml("已由全量总开关自动包含账号代理与代理池配置") : tHtml("同步 / 导出时包含账号代理与代理池配置（默认关闭，跨设备建议关闭）")}</span>
+            <span>${modal.includeFullConfig ? tHtml("已由全量总开关自动包含账号代理与 Clash 配置") : tHtml("同步 / 导出时包含账号代理与 Clash 配置（默认关闭，跨设备建议关闭）")}</span>
           </label>
           ${syncAccountPickerHtml}
           ${tabBody}
           </details>
           ${
             summary
-              ? `<div class="sync-summary-box">${tHtml("同步成功：新增 {0} 个账号，更新 {1} 个账号，写入 {2} 个登录态{3}{4}{5}{6}", summary.addedAccounts, summary.updatedAccounts, summary.importedCookieAccounts, summary.mergedGroups > 0 ? t("，合并 {0} 个群聊", summary.mergedGroups) : "", (summary.mergedProxyPools ?? 0) > 0 ? t("，合并 {0} 个代理池", summary.mergedProxyPools ?? 0) : "", summary.restoredAppConfig ? t("，已恢复全量配置{0}", (summary.mergedMcpServers ?? 0) > 0 ? t("（含 {0} 个 MCP）", summary.mergedMcpServers ?? 0) : "") : "", summary.skippedCookieAccounts > 0 ? t("（{0} 个 Cookie 写入跳过）", summary.skippedCookieAccounts) : "")}</div>`
+              ? `<div class="sync-summary-box">${tHtml("同步成功：新增 {0} 个账号，更新 {1} 个账号，写入 {2} 个登录态{3}{4}{5}{6}", summary.addedAccounts, summary.updatedAccounts, summary.importedCookieAccounts, summary.mergedGroups > 0 ? t("，合并 {0} 个群聊", summary.mergedGroups) : "", (summary.mergedProxyPools ?? 0) > 0 ? t("，合并 {0} 个 Clash 配置", summary.mergedProxyPools ?? 0) : "", summary.restoredAppConfig ? t("，已恢复全量配置{0}", (summary.mergedMcpServers ?? 0) > 0 ? t("（含 {0} 个 MCP）", summary.mergedMcpServers ?? 0) : "") : "", summary.skippedCookieAccounts > 0 ? t("（{0} 个 Cookie 写入跳过）", summary.skippedCookieAccounts) : "")}</div>`
               : ""
           }
           ${modal.copyHint ? `<div class="modal-hint">${escapeHtml(tBackend(modal.copyHint))}</div>` : ""}
@@ -11585,10 +11585,10 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       ${supportsProxy ? `
       <div class="setting-field">
         <div class="setting-field-head">
-          <span class="modal-desc">${tHtml("多账号独立代理池（路由器模式）")}</span>
-          <button id="settings-open-proxy-pool-btn" class="btn mini-test-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("管理代理池 ({0})", (state.proxyPools ?? []).length)}</button>
+          <span class="modal-desc">${tHtml("内置 Clash（订阅节点 · 多账号隔离）")}</span>
+          <button id="settings-open-proxy-pool-btn" class="btn mini-test-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("打开 Clash ({0})", (state.proxyPools ?? []).length)}</button>
         </div>
-        <div class="modal-hint">${tHtml("也可在账号列表顶部工具栏直接点击「代理池」，支持 HTTP / SOCKS5（含账密）与故障自动切换。")}</div>
+        <div class="modal-hint">${tHtml("粘贴 Clash 订阅链接一键导入，节点由内置 Clash 内核运行，支持故障自动切换。")}</div>
       </div>
       ` : ""}
       ${!isMobile ? `
@@ -11892,7 +11892,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
         <input id="cu-remote-control-checkbox" class="setting-checkbox" type="checkbox" ${modal.cuAllowRemoteControlDraft ? "checked" : ""} ${saving ? "disabled" : ""} />
         <span>${tHtml("允许已同步设备远程控制本机（默认关闭，需开启端到端加密实时同步）")}</span>
       </label>`
-          : `<div class="modal-desc">${tHtml("当前同步服务暂不支持跨设备远程控制电脑；支持账号、Cookie、代理池、笔记与聊天记录同步。")}</div>`
+          : `<div class="modal-desc">${tHtml("当前同步服务暂不支持跨设备远程控制电脑；支持账号、Cookie、Clash、笔记与聊天记录同步。")}</div>`
       }
       ${macPermsHtml}
       ${
@@ -12414,13 +12414,13 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           ${!isBatch ? `<input id="modal-alias-input" class="modal-input" maxlength="60" placeholder="${aliasPlaceholder}" aria-label="${tHtml("备注名称")}" value="${escapeHtml(modal.draft)}" ${saving ? "disabled" : ""} />` : ""}
           ${supportsProxy ? `
             ${pools.length > 0 ? `
-              <label class="modal-desc" for="modal-proxy-pool-select">${tHtml("代理方式（绑定代理池或使用独立代理）")}</label>
+              <label class="modal-desc" for="modal-proxy-pool-select">${tHtml("代理方式（使用 Clash 或独立代理）")}</label>
               <select id="modal-proxy-pool-select" class="modal-input modal-select" ${saving || proxyTesting ? "disabled" : ""}>
-                <option value="" ${!selectedPool ? "selected" : ""}>${tHtml("不使用代理池（独立代理 / 系统直连）")}</option>
+                <option value="" ${!selectedPool ? "selected" : ""}>${tHtml("不使用 Clash（独立代理 / 系统直连）")}</option>
                 ${pools
                   .map(
                     (pl) =>
-                      `<option value="${escapeHtml(pl.id)}" ${accountModal.proxyPoolIdDraft === pl.id ? "selected" : ""}>${tHtml(pl.dynamicRotating ? "代理池 · {0} [动态]" : "代理池 · {0}", escapeHtml(pl.name))}</option>`
+                      `<option value="${escapeHtml(pl.id)}" ${accountModal.proxyPoolIdDraft === pl.id ? "selected" : ""}>${tHtml(pl.dynamicRotating ? "Clash · {0} [动态]" : "Clash · {0}", escapeHtml(pl.name))}</option>`
                   )
                   .join("")}
               </select>
@@ -12466,7 +12466,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                             ? `<div class="modal-hint">${
                                 state.settings.relayProxy?.enabled
                                   ? tHtml("当前已启用前置线路；开启后本机无需运行 Clash / 小火箭即可完成「前置线路 → 落地 IP」双层链式访问。")
-                                  : tHtml("尚未在「代理池」中启用全局前置线路；SOCKS5 模式将自动回退经系统代理连接落地 SOCKS5，也可在「代理池」配置专用前置。")
+                                  : tHtml("尚未在 Clash 中启用全局前置线路；SOCKS5 模式将自动回退经系统代理连接，也可在 Clash 配置专用前置。")
                               }</div>`
                             : /^\s*socks5h?:\/\//i.test(modal.proxyDraft || "")
                               ? `<div class="modal-hint">${tHtml("SOCKS5 模式默认先经系统代理连接 SOCKS5 服务器，最终出口 IP 为 SOCKS5 配置；如需指定专用前置线路，可勾选上方前置中转。")}</div>`
@@ -13500,7 +13500,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
         <div class="modal-card proxy-pool-modal">
           <div class="proxy-pool-modal-head">
-            <div class="modal-title">${ppModal.createOnly ? tHtml("新建代理池") : tHtml("路由器代理池（多对多绑定）")}</div>
+            <div class="modal-title">${ppModal.createOnly ? tHtml("新建 Clash 配置") : tHtml("Clash（内置 · 多账号绑定）")}</div>
             <button id="proxy-pool-close-x-btn" class="ghost-icon-btn modal-close-x" type="button" aria-label="${tHtml("关闭")}" title="${tHtml("关闭")}" ${saving ? "disabled" : ""}>${ICON_WIN_CLOSE}</button>
           </div>
           ${
@@ -13516,13 +13516,13 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                   </div>
                   <div class="relay-proxy-grid">
                     <div>
-                      <label class="modal-desc" for="relay-pool-select">${tHtml("选择中转代理池或手填节点")}</label>
+                      <label class="modal-desc" for="relay-pool-select">${tHtml("选择中转 Clash 配置或手填节点")}</label>
                       <select id="relay-pool-select" class="modal-input modal-select" ${relayBusy ? "disabled" : ""}>
                         <option value="" ${!relayPool ? "selected" : ""}>${tHtml("手填节点地址")}</option>
                         ${pools
                           .map(
                             (p) =>
-                              `<option value="${escapeHtml(p.id)}" ${ppModal.relayPoolIdDraft === p.id ? "selected" : ""}>${tHtml("代理池 · {0}", escapeHtml(p.name))}</option>`
+                              `<option value="${escapeHtml(p.id)}" ${ppModal.relayPoolIdDraft === p.id ? "selected" : ""}>${tHtml("Clash · {0}", escapeHtml(p.name))}</option>`
                           )
                           .join("")}
                       </select>
@@ -13582,7 +13582,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
           }
           <div class="proxy-pool-grid">
             <div class="proxy-pool-col">
-              <label class="modal-desc" for="pool-name-input">${tHtml("代理池名称")}</label>
+              <label class="modal-desc" for="pool-name-input">${tHtml("Clash 配置名称")}</label>
               <input id="pool-name-input" class="modal-input" maxlength="40" placeholder="${tHtml("例如：美西住宅池")}" value="${escapeHtml(ppModal.nameDraft)}" ${saving ? "disabled" : ""} />
               <div class="pool-source-box">
                 <div class="pool-source-header">
@@ -13603,7 +13603,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                       <div class="sync-inline-row">
                         <input id="pool-sub-url-input" class="modal-input" type="password" maxlength="2048" placeholder="${tHtml("粘贴订阅链接（Clash YAML / Base64 / vmess·vless·trojan·ss 链接，含凭据已遮罩）")}" value="${escapeHtml(ppModal.subUrlDraft)}" autocomplete="off" spellcheck="false" ${busyPool ? "disabled" : ""} />
                         <button id="pool-sub-fetch-btn" class="btn mini-test-btn" type="button" ${busyPool ? "disabled" : ""}>${subFetching ? t("解析中...") : t("拉取解析")}</button>
-                        <button id="pool-sub-oneclick-btn" class="btn primary mini-test-btn" type="button" title="${tHtml("拉取解析→启用节点→保存代理池→绑定未配代理账号→测速，一步完成")}" ${busyPool ? "disabled" : ""}>${tHtml("一键导入并启用")}</button>
+                        <button id="pool-sub-oneclick-btn" class="btn primary mini-test-btn" type="button" title="${tHtml("拉取订阅→启用节点→保存 Clash 配置→绑定账号→测速，一步完成")}" ${busyPool ? "disabled" : ""}>${tHtml("一键导入并启用")}</button>
                       </div>
                       ${
                         ppModal.subError
@@ -13616,7 +13616,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                             <div class="sync-inline-row pool-sub-filter-row">
                               <input id="pool-sub-filter-input" class="modal-input" maxlength="80" placeholder="${tHtml("按地区/关键词过滤，如：美国|日本|新加坡")}" value="${escapeHtml(ppModal.subFilterDraft)}" ${busyPool ? "disabled" : ""} />
                               <button id="pool-sub-select-matched-btn" class="mini-link-btn" type="button" ${busyPool ? "disabled" : ""}>${tHtml("仅选匹配")}</button>
-                              <button id="pool-sub-select-all-btn" class="mini-link-btn" type="button" ${busyPool ? "disabled" : ""}>${tHtml("全选")}</button>
+                              <button id="pool-sub-select-all-btn" class="mini-link-btn" type="button" ${busyPool ? "disabled" : ""}>${tHtml("绑定全部平台账号")}</button>
                               <button id="pool-sub-clear-btn" class="mini-link-btn" type="button" ${busyPool ? "disabled" : ""}>${tHtml("清空")}</button>
                               ${hasSubLatencies ? `<button id="pool-sub-keep-ok-btn" class="mini-link-btn" type="button" ${busyPool ? "disabled" : ""}>${tHtml("仅留可用")}</button><button id="pool-sub-sort-btn" class="mini-link-btn" type="button" ${busyPool ? "disabled" : ""}>${tHtml("按延迟")}</button>` : ""}
                             </div>
@@ -13688,9 +13688,9 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             </div>
             <div class="proxy-pool-col">
               <div class="pool-label-row">
-                <span class="modal-desc">${tHtml("批量绑定账号（已选 {0} / {1}）", ppModal.selectedAccounts.length, poolAccounts.length)}</span>
+                <span class="modal-desc">${tHtml("接入平台账号（已选 {0} / {1}）", ppModal.selectedAccounts.length, poolAccounts.length)}</span>
                 <div class="pool-quick-actions">
-                  <button id="pool-select-all-btn" class="mini-link-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("全选")}</button>
+                  <button id="pool-select-all-btn" class="mini-link-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("绑定全部平台账号")}</button>
                   <button id="pool-select-unassigned-btn" class="mini-link-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("仅未配代理")}</button>
                   <button id="pool-clear-select-btn" class="mini-link-btn" type="button" ${saving ? "disabled" : ""}>${tHtml("清空")}</button>
                 </div>
@@ -13698,7 +13698,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
               <div class="pool-account-list">
                 ${
                   poolAccounts.length === 0
-                    ? `<div class="modal-hint">${tHtml("暂无可绑定账号")}</div>`
+                    ? `<div class="modal-hint">${tHtml("暂无平台账号，先添加账号再接入 Clash")}</div>`
                     : poolAccounts
                         .map((acc) => {
                           const checked = ppModal.selectedAccounts.some((k) => isSameKey(k, acc));
@@ -13715,7 +13715,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                               ? pools.find((p) => p.id === acc.proxyPoolId)?.name
                               : null;
                           const badge = otherPool
-                            ? `<span class="pool-acc-tag">${tHtml("池:{0}", escapeHtml(otherPool))}</span>`
+                            ? `<span class="pool-acc-tag">${tHtml("Clash:{0}", escapeHtml(otherPool))}</span>`
                             : pinnedName
                               ? `<span class="pool-acc-tag" title="${tHtml("已在账号设置中固定此节点")}">${tHtml("固定:{0}", escapeHtml(pinnedName))}</span>`
                               : acc.proxyUrl
@@ -13734,7 +13734,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                 }
               </div>
               <div class="modal-hint">${tHtml(
-                "支持端口区间与 Resin 粘性会话模板：用户名可用 {0}（自动派生为 {1}）、{2}、{3}、{4}。故障时自动切换池内节点，全部不可用时拦截保护不走直连。",
+                "支持端口区间与 Resin 粘性会话模板：用户名可用 {0}（自动派生为 {1}）、{2}、{3}、{4}。故障时自动切换 Clash 节点，全部不可用时拦截保护不走直连。",
                 "<code>{account}</code>",
                 `<code>${tHtml("平台.账号ID")}</code>`,
                 "<code>{provider}</code>",
@@ -13744,7 +13744,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
             </div>
           </div>
           <div class="modal-footer">
-            ${editing ? `<button id="pool-delete-btn" class="btn danger-outline left-action" type="button" ${saving ? "disabled" : ""}>${tHtml("删除此池")}</button>` : ""}
+            ${editing ? `<button id="pool-delete-btn" class="btn danger-outline left-action" type="button" ${saving ? "disabled" : ""}>${tHtml("删除此 Clash 配置")}</button>` : ""}
             <button id="modal-cancel-btn" class="btn" type="button" ${saving ? "disabled" : ""}>${tHtml("取消")}</button>
             <button id="modal-confirm-btn" class="btn primary" type="button" ${saving ? "disabled" : ""}>${saving ? t("保存中...") : t("保存并应用")}</button>
           </div>
@@ -14474,8 +14474,8 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     if (!session) {
       // Unauthorised: panel content is not visible or controllable.
       return `
-      <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
-        <div class="modal-card dispatch-card">
+      <div class="${modalOverlayClass()} server-overlay" role="dialog" aria-modal="true">
+        <div class="modal-card dispatch-card server-card">
           <div class="modal-title">${tHtml("服务器控制面板")}</div>
           <div class="modal-desc">${tHtml("未授权：请先登录 Mr.Y Labs 本机账号后再打开服务器控制面板。")}</div>
           <div class="modal-footer"><button id="modal-cancel-btn" class="btn primary" type="button">${tHtml("关闭")}</button></div>
@@ -14499,7 +14499,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
     ];
     const pendingLabel = actions.find(([id]) => id === m.pendingAction)?.[1] || "";
     return `
-      <div class="${modalOverlayClass()}" role="dialog" aria-modal="true">
+      <div class="${modalOverlayClass()} server-overlay" role="dialog" aria-modal="true">
         <div class="modal-card dispatch-card server-card">
           <div class="modal-title">${tHtml("服务器控制面板")}</div>
           <div class="modal-desc">${tHtml("操作者：{0}（本机账号已登录）", escapeHtml(session.username))}</div>
@@ -14983,7 +14983,7 @@ function renderAccountRowHtml(
     if (!hasConfiguredProxy) {
       proxyBadgeHtml = `<span class="proxy-status-icon is-system" title="${tHtml("未配置独立代理（使用系统网络）")}">${ICON_PROXY_STATUS}</span>`;
     } else if (!health) {
-      const label = boundPool ? t("代理池「{0}」检测中…", boundPool.name) : t("独立代理检测中… ({0})", acc.proxyUrl);
+      const label = boundPool ? t("Clash「{0}」检测中…", boundPool.name) : t("独立代理检测中… ({0})", acc.proxyUrl);
       proxyBadgeHtml = `<span class="proxy-status-icon is-pending" title="${escapeHtml(label)}">${ICON_PROXY_STATUS}</span>`;
     } else if (health.ok) {
       const msText = typeof health.latencyMs === "number" ? `${health.latencyMs}ms` : t("已连通");
@@ -15896,8 +15896,8 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
                 <button id="proxy-pool-btn" class="me-cell" type="button">
                   <span class="me-cell-icon">${ICON_PROXY_STATUS}</span>
                   <span class="me-cell-main">
-                    <span class="me-cell-label">${tHtml("代理池管理")}</span>
-                    <span class="me-cell-sub">${tHtml("为协议请求与账号分配代理池")}</span>
+                    <span class="me-cell-label">${tHtml("Clash")}</span>
+                    <span class="me-cell-sub">${tHtml("内置 Clash · 订阅导入与节点测速")}</span>
                   </span>
                   <span class="me-cell-val">${poolCount}</span>
                   <span class="me-cell-arrow">›</span>
@@ -15915,7 +15915,7 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
             <span class="me-cell-icon">${ICON_SETTINGS}</span>
             <span class="me-cell-main">
               <span class="me-cell-label">${tHtml("应用设置")}</span>
-              <span class="me-cell-sub">${supportsPool ? t("自动审批 · 协议直连 · 代理池") : t("自动审批 · 协议直连")}</span>
+              <span class="me-cell-sub">${supportsPool ? t("自动审批 · 协议直连 · Clash") : t("自动审批 · 协议直连")}</span>
             </span>
             <span class="me-cell-arrow">›</span>
           </button>
@@ -16742,7 +16742,7 @@ function renderExternalDirectStageCard(
         : `${ext.command} ${ext.args.join(" ")}`.trim();
   const limitBannerHtml = remoteSt.isRemote
     ? !remoteSt.allowed
-      ? `<div class="wx-limit-banner warn">${tHtml("当前同步服务暂不支持跨设备远程控制电脑（仅支持同步账号、Cookie、代理池与聊天记录）。")}</div>`
+      ? `<div class="wx-limit-banner warn">${tHtml("当前同步服务暂不支持跨设备远程控制电脑（仅支持同步账号、Cookie、Clash 与聊天记录）。")}</div>`
       : !remoteSt.online
         ? `<div class="wx-limit-banner warn">${tHtml("目标电脑「{0}」当前离线，请保持电脑端叠号运行并连接官方实时同步。", escapeHtml(remoteSt.hostName))}</div>`
         : !remoteSt.remoteControlEnabled
@@ -16797,7 +16797,7 @@ function renderNativeDirectStageCard(
     ? (state.proxyPools ?? []).find((p) => p.id === acc.proxyPoolId)
     : undefined;
   const effectiveProxy = boundPool
-    ? t("代理池：{0}", boundPool.name)
+    ? t("Clash：{0}", boundPool.name)
     : acc.proxyUrl ?? "";
   const stageAvatarUrl = resolveAccountAvatarUrl(acc);
   const avatarHtml = stageAvatarUrl
@@ -19392,10 +19392,6 @@ function render(): void {
               <span class="mobile-nav-icon">${ICON_CHAT_BUBBLE}${unreadTotal > 0 ? renderUnreadBadgeHtml(unreadTotal, "wx-unread-badge mobile-nav-badge") : anyGroupNeedsAuth ? `<span class="warn-dot" aria-hidden="true"></span>` : ""}</span>
               <span class="mobile-nav-label">${tHtml("消息")}</span>
             </button>
-            <button class="mobile-nav-item ${mobileTab === "contacts" ? "active" : ""}" data-mobile-tab="contacts" type="button">
-              <span class="mobile-nav-icon">${ICON_CONTACTS}</span>
-              <span class="mobile-nav-label">${tHtml("联系人")}</span>
-            </button>
             <button class="mobile-nav-item ${modal.kind === "dispatch" ? "active" : ""}" data-open-dispatch type="button">
               <span class="mobile-nav-icon">${ICON_DASHBOARD}</span>
               <span class="mobile-nav-label">${tHtml("调度台")}</span>
@@ -19403,6 +19399,10 @@ function render(): void {
             <button class="mobile-nav-item ${modal.kind === "server-control" ? "active" : ""}" data-open-server-control type="button">
               <span class="mobile-nav-icon">${ICON_COMPUTER_CONTROL}</span>
               <span class="mobile-nav-label">${tHtml("服务器")}</span>
+            </button>
+            <button class="mobile-nav-item ${mobileTab === "contacts" ? "active" : ""}" data-mobile-tab="contacts" type="button">
+              <span class="mobile-nav-icon">${ICON_CONTACTS}</span>
+              <span class="mobile-nav-label">${tHtml("联系人")}</span>
             </button>
             <button class="mobile-nav-item ${mobileTab === "me" ? "active" : ""}" data-mobile-tab="me" type="button">
               <span class="mobile-nav-icon">${ICON_ME}${hasAppUpdate ? `<span class="update-dot" aria-hidden="true"></span>` : ""}</span>
@@ -21826,7 +21826,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           (payload.nodeType || payload.format || "subscription") !== "single" &&
           /^https?:\/\//i.test(nodeUrl);
         const relayCfg = snapshot?.settings.relayProxy;
-        const poolName = [payload.region, win.prizeName].filter(Boolean).join(" · ").slice(0, 36) || t("中奖代理池");
+        const poolName = [payload.region, win.prizeName].filter(Boolean).join(" · ").slice(0, 36) || t("Clash 配置");
         trackFeature("lottery.import_proxy");
         await setModal({
           kind: "proxy-pool",
@@ -23904,7 +23904,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       url = String(cfg.url || "");
     } catch {
     }
-    void loadServerTokenEncrypted().then((tok) => setModal({
+    void Promise.race([loadServerTokenEncrypted(), new Promise<string>((r) => setTimeout(() => r(""), 3000))]).catch(() => "").then((tok) => setModal({
       kind: "server-control",
       endpointName: name,
       endpointUrl: url,
@@ -25907,8 +25907,8 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       nameDraft: targetPool
         ? targetPool.name
         : pools.length === 0
-          ? t("默认代理池")
-          : t("代理池 {0}", pools.length + 1),
+          ? t("默认 Clash")
+          : t("Clash {0}", pools.length + 1),
       proxiesDraft: targetPool ? targetPool.proxies.join("\n") : "",
       timezoneDraft: targetPool?.timezone ?? "",
       bypassTunDraft: targetPool?.bypassTun ?? true,
@@ -26047,7 +26047,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         kind: "proxy-pool",
         poolId: null,
         createOnly: false,
-        nameDraft: t("代理池 {0}", (state.proxyPools ?? []).length + 1),
+        nameDraft: t("Clash {0}", (state.proxyPools ?? []).length + 1),
         proxiesDraft: "",
         timezoneDraft: "",
         bypassTunDraft: true,
@@ -26160,7 +26160,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         }
         cur.subFetching = false; cur.saving = true; render();
         const saved = await callCommand("save_proxy_pool", {
-          id: cur.poolId, name: cur.nameDraft.trim() || t("订阅代理池"),
+          id: cur.poolId, name: cur.nameDraft.trim() || t("Clash 订阅"),
           rawProxies: cur.proxiesDraft.split(/\r?\n/).map((x) => x.trim()).filter(Boolean),
           timezone: cur.timezoneDraft.trim() || null, accountKeys: cur.selectedAccounts,
           subscriptionUrl: source, nodeFilter: cur.subFilterDraft.trim() || null,
@@ -26168,7 +26168,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
           dynamicRotating: cur.dynamicRotatingDraft, allowSkipCertVerify: cur.allowSkipCertVerifyDraft, enableIpv6: cur.relayEnableIpv6Draft,
         });
         cur.saving = false;
-        if (!saved) { cur.subError = t("节点已解析但保存代理池失败，请检查后点「保存并应用」"); render(); return; }
+        if (!saved) { cur.subError = t("节点已解析但保存 Clash 配置失败，请检查后点「保存并应用」"); render(); return; }
         const enabledCount = cur.subNodes.filter((n) => n.enabled).length;
         await setModal({ kind: "none" });
         if (snapshot) { snapshot = { ...snapshot, notice: t("订阅已一键启用：{0} 个节点，绑定 {1} 个账号，正在测速…", enabledCount, cur.selectedAccounts.length) }; render(); }

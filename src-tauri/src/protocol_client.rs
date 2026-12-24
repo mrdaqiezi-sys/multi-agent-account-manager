@@ -173,7 +173,7 @@ pub fn is_transient_pre_send_error_message(msg: &str) -> bool {
     "connection reset",
     "unexpected eof",
     "代理隧道",
-    "代理池",
+    "Clash",
     "proxy connect",
     "tunnel",
     "502 bad gateway",
