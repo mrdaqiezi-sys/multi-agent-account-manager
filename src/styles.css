@@ -18140,3 +18140,19 @@ html,body,#app{background:var(--app-bg-solid)}
   .aim-detail{grid-template-columns:1fr}
   .aim-wrap{padding:12px}
 }
+
+/* 调度台性能优化（保留3D外观）：全屏 modal-card 原带 34px backdrop blur，
+   内部滚动时浏览器逐帧重模糊近全屏区域，是太卡主因；3D楼层再叠 blur+
+   多层大阴影+filter。改实色背景+单层小阴影，离屏区块跳过渲染。 */
+.dispatch-full{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;box-shadow:0 12px 32px rgba(2,12,27,.28);overscroll-behavior:contain;-webkit-overflow-scrolling:touch;scroll-behavior:auto}
+.dp-3d{contain:layout style}
+.dp-building{transition:transform .35s ease;will-change:transform}
+.dp-floor{backdrop-filter:none;-webkit-backdrop-filter:none;box-shadow:0 8px 14px rgba(2,12,27,.35)}
+.dp-floor.is-dim{filter:none}
+.dp-floor-tag,.dp-person em{text-shadow:none}
+.dp-person i{box-shadow:0 2px 5px rgba(0,0,0,.35)}
+.dp-person::after{box-shadow:0 4px 5px rgba(2,12,27,.4)}
+.dp-card{content-visibility:auto;contain-intrinsic-size:auto 168px}
+.dp-side{content-visibility:auto;contain-intrinsic-size:auto 420px}
+.dp-events,.dp-col-body{overscroll-behavior:contain}
+@media (prefers-reduced-motion:reduce){.dp-building{transition:none}}

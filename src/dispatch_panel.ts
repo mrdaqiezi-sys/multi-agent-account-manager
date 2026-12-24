@@ -48,6 +48,7 @@ let statusFilter = "";
 let seatFilter = "";
 let search = "";
 let searchFocus = false;
+let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let notice = ""; // slip / brief / errors shown in the notice box
 let importText = "";
 let exportText = "";
@@ -101,8 +102,14 @@ function buildDescription(project: string, tags: string, expected: string, instr
 function taskNo(id: string): string {
   return /^\d+$/.test(id) ? `T${id}` : id.length > 14 ? `${id.slice(0, 8)}…` : id;
 }
+// Reuse one formatter: toLocaleString() per card/event rebuilds Intl
+// machinery dozens of times per render.
+const timeFmt = new Intl.DateTimeFormat(undefined, {
+  year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", second: "2-digit",
+});
 function fmtTime(ms: number): string {
-  return ms ? new Date(ms).toLocaleString() : "—";
+  return ms ? timeFmt.format(ms) : "—";
 }
 function recommendSeat(text: string, workers: Worker[]): Worker | null {
   const rules: Array<[RegExp, string]> = [
@@ -141,24 +148,45 @@ export function renderDispatchBackendPanel(): string {
   }
   const b = board;
   const workerById = new Map(b.workers.map((w) => [w.id, w]));
-  const active = (task: BTask) => ["queued", "running", "review", "blocked"].includes(task.status);
-  const loadOf = (wid: string) => b.tasks.filter((x) => x.workerId === wid && active(x)).length;
-  const count = (st: string) => b.tasks.filter((x) => x.status === st).length;
+  // Perf: one pass for counts/loads/meta instead of filter+parseMeta per
+  // metric/seat/column/card on every render.
+  const ACTIVE = new Set(["queued", "running", "review", "blocked"]);
+  const counts = new Map<string, number>();
+  const loads = new Map<string, number>();
+  const metaOf = new Map<string, ReturnType<typeof parseMeta>>();
+  const projectSet = new Set<string>();
+  let unassignedActive = 0;
+  let staleRunning = 0;
+  const staleBefore = Date.now() - 24 * 3600 * 1000;
+  for (const task of b.tasks) {
+    counts.set(task.status, (counts.get(task.status) ?? 0) + 1);
+    if (ACTIVE.has(task.status)) {
+      if (task.workerId) loads.set(task.workerId, (loads.get(task.workerId) ?? 0) + 1);
+      else unassignedActive += 1;
+    }
+    if (task.status === "running" && task.updatedAt < staleBefore) staleRunning += 1;
+    const meta = parseMeta(task);
+    metaOf.set(task.id, meta);
+    if (meta.project) projectSet.add(meta.project);
+  }
+  const loadOf = (wid: string) => loads.get(wid) ?? 0;
+  const count = (st: string) => counts.get(st) ?? 0;
   const total = b.tasks.length;
   const done = count("done");
   const completionRate = total ? Math.round((done / total) * 100) : 0;
-  const projects = [...new Set(b.tasks.map((x) => parseMeta(x).project).filter(Boolean))].sort();
+  const projects = [...projectSet].sort();
   const sync = loadSyncInfo();
   const recommended = smartText.trim() ? recommendSeat(smartText, b.workers) : null;
+  const searchLower = search.toLowerCase();
 
   const filtered = b.tasks.filter((task) => {
-    const meta = parseMeta(task);
+    const meta = metaOf.get(task.id)!;
     if (projectFilter && meta.project !== projectFilter) return false;
     if (statusFilter && task.status !== statusFilter) return false;
     if (seatFilter && task.workerId !== seatFilter) return false;
     if (search) {
       const hay = `${task.title} ${task.description} ${task.result} ${meta.project} ${meta.tags.join(" ")} ${workerById.get(task.workerId ?? "")?.name ?? ""}`.toLowerCase();
-      if (!hay.includes(search.toLowerCase())) return false;
+      if (!hay.includes(searchLower)) return false;
     }
     return true;
   });
@@ -170,7 +198,7 @@ export function renderDispatchBackendPanel(): string {
   };
 
   const taskCard = (task: BTask): string => {
-    const meta = parseMeta(task);
+    const meta = metaOf.get(task.id)!;
     const canDispatch = ["queued", "blocked", "review"].includes(task.status);
     return `<article class="dp-card is-${escapeHtml(task.status)}">
       <div class="dp-card-top">
@@ -202,21 +230,23 @@ export function renderDispatchBackendPanel(): string {
     </article>`;
   };
 
-  const columnTasks = (st: string) =>
-    filtered.filter((x) => x.status === st || (st === "queued" && x.status === "stopped"));
+  const byColumn = new Map<string, BTask[]>(COLUMNS.map(([st]) => [st, []]));
+  for (const task of filtered) {
+    const col = task.status === "stopped" ? "queued" : task.status;
+    byColumn.get(col)?.push(task);
+  }
+  const columnTasks = (st: string) => byColumn.get(st) ?? [];
 
   const insights: string[] = [];
   if (count("blocked")) insights.push(t("阻塞 {0} 个：需处理后恢复派发", count("blocked")));
   if (count("review")) insights.push(t("待验收 {0} 个：等姚总/复核拍板", count("review")));
-  const unassigned = b.tasks.filter((x) => active(x) && !x.workerId).length;
-  if (unassigned) insights.push(t("未指派在办任务 {0} 个", unassigned));
+  if (unassignedActive) insights.push(t("未指派在办任务 {0} 个", unassignedActive));
   for (const w of b.workers) {
     if (w.capacity > 0 && loadOf(w.id) > w.capacity) {
       insights.push(t("席位 {0} 超载：{1}/{2}", w.name, loadOf(w.id), w.capacity));
     }
   }
-  const stale = b.tasks.filter((x) => x.status === "running" && Date.now() - x.updatedAt > 24 * 3600 * 1000).length;
-  if (stale) insights.push(t("进行中超过 24 小时未更新 {0} 个", stale));
+  if (staleRunning) insights.push(t("进行中超过 24 小时未更新 {0} 个", staleRunning));
   if (!insights.length) insights.push(t("健康：无阻塞、无超载、无长期未更新任务"));
 
   const metrics: Array<[string, string]> = [
@@ -326,7 +356,7 @@ export function renderDispatchBackendPanel(): string {
   </div>` : `
   <div class="dp-list">
     ${filtered.length ? filtered.map((task) => {
-      const meta = parseMeta(task);
+      const meta = metaOf.get(task.id)!;
       return `<div class="dp-list-row">
         <span class="dp-no">${escapeHtml(taskNo(task.id))}</span>
         <strong>${escapeHtml(task.title)}</strong>
@@ -480,7 +510,14 @@ export function bindDispatchBackendPanel(rerender: () => void): void {
     statusFilter = (ev.currentTarget as HTMLSelectElement).value; rerender();
   });
   const searchEl = document.querySelector<HTMLInputElement>("#dp-search");
-  searchEl?.addEventListener("input", () => { search = searchEl.value; searchFocus = true; rerender(); });
+  // Perf: debounce search — previously every keystroke rebuilt the whole
+  // app DOM. 160ms after typing stops is imperceptible, rebuilds once.
+  searchEl?.addEventListener("input", () => {
+    search = searchEl.value;
+    searchFocus = true;
+    if (searchTimer) clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { searchTimer = null; rerender(); }, 160);
+  });
   if (searchFocus && searchEl) {
     searchFocus = false;
     searchEl.focus();

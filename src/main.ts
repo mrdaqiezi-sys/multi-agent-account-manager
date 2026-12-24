@@ -23951,11 +23951,13 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
   }
 
   document.querySelectorAll("#open-dispatch-btn, [data-open-dispatch]").forEach((el) => el.addEventListener("click", () => {
-    if (modal.kind === "none") { void setModal({ kind: "dispatch" }); void loadDispatchBoard(() => render()); }
+    if (modal.kind === "none") { void setModal({ kind: "dispatch" }); void loadDispatchBoard(rerenderPreservingScroll); }
   }));
 
   if (modal.kind === "dispatch") {
-    bindDispatchBackendPanel(() => render());
+    // Perf: dispatch interactions (search/floor/seat) must coalesce into one
+    // rAF render instead of stacking full-DOM rebuilds per keystroke/click.
+    bindDispatchBackendPanel(rerenderPreservingScroll);
   }
 
   document.querySelectorAll("#open-ai-monitor-btn, [data-open-ai-monitor]").forEach((el) => el.addEventListener("click", () => {
