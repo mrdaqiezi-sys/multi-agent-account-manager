@@ -272,6 +272,35 @@ impl DispatchStore {
         )
         .map_err(|e| e.to_string())?;
     }
+
+    // Bundled Space board snapshot (getboard 2026-12-24): first-open /
+    // empty DB must not show all-zero board. INSERT OR IGNORE by task id,
+    // never overwrites local edits; manual import refreshes afterwards.
+    let task_count: i64 = conn.query_row("SELECT COUNT(*) FROM dispatch_tasks", [], |r| r.get(0)).unwrap_or(0);
+    if task_count == 0 {
+      // (id,title,project,worker,status,progress,priority,updated_at_ms)
+      let tasks: [(&str,&str,&str,&str,&str,i64,&str,i64); 12] = [
+        ("59","AI 短剧生成平台（雏形已发姚总）","AI短剧","lotus","queued",0,"normal",1798073045491),
+        ("30","Mr.Y Labs v0.9.23 三端已发版待验收","Mr.Y Labs","koda","review",90,"high",1798068321650),
+        ("31","Mr.Y Labs Mac 三端统一","Mr.Y Labs","koda","running",80,"high",1798068261650),
+        ("26","调度台和服务器移进 Labs：真实联调","AI 可视化调度台","lotus","running",55,"high",1798068201650),
+        ("33","账号同步证据已补齐待核对","Mr.Y Labs","baxter","review",80,"high",1798068141650),
+        ("34","沟通位置与记忆同步定版（三人讨论群聊）","协作规则","baxter","running",100,"high",1798068081650),
+        ("11","工作台服务器版已部署（飞书六项齐）待验收","AI 可视化调度台","lotus","review",100,"high",1798036292883),
+        ("16","Linux 桌面已通待验收","Altare 服务器","lotus","review",100,"normal",1798036232883),
+        ("15","Altare 服务器备份（快照 1/3，定期未开）","Altare 服务器","lotus","running",40,"normal",1798036172883),
+        ("8","赚钱项目：等客户回复（样品已发）","自主赚钱项目","baxter","blocked",70,"normal",1798036112883),
+        ("9","Fiverr 国家更正申诉待提交","自主赚钱项目","baxter","blocked",30,"normal",1798036052883),
+        ("7","短剧《最后一排》第一集待姚总决定","短剧《最后一排》","baxter","review",100,"normal",1798035992883),
+      ];
+      for (id,title,project,worker,status,progress,priority,updated) in tasks {
+        let desc = format!("【项目】{project}\n空间版调度台同步快照（2026-12-24），手动导入 getboard JSON 可刷新。");
+        let _ = conn.execute(
+          "INSERT OR IGNORE INTO dispatch_tasks(id,title,description,worker_id,status,progress,result,priority,parent_id,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,'',?7,NULL,?8,?8)",
+          params![id,title,desc,worker,status,progress,priority,updated],
+        );
+      }
+    }
     Ok(())
   }
 
@@ -1438,6 +1467,44 @@ pub fn dispatch_import_board(
   let raw: Value = serde_json::from_str(&json_text).map_err(|e| format!("JSON 解析失败: {e}"))?;
   let conn = store.conn.lock().map_err(|_| "调度台锁异常".to_string())?;
   import_board(&conn, &raw, &actor)
+}
+
+
+/// Labs 连服务器同步：调度台跑在服务器里时，GET {base}/api/dispatch/board
+/// （回退 /api/board），Bearer token 可选，拉回后走同一 import_board 入库。
+#[tauri::command]
+pub async fn dispatch_sync_from_server(
+  webview: tauri::Webview,
+  store: State<'_, std::sync::Arc<DispatchStore>>,
+  actor: String,
+  base_url: String,
+  token: String,
+) -> Result<Value, String> {
+  guard(&webview)?;
+  store.ready()?;
+  let base = base_url.trim().trim_end_matches('/');
+  if !(base.starts_with("https://") || base.starts_with("http://127.0.0.1") || base.starts_with("http://localhost")) {
+    return Err("服务器地址须为 https（本机调试可用 http://127.0.0.1）".into());
+  }
+  let client = crate::platform::new_reqwest_client_builder()
+    .timeout(std::time::Duration::from_secs(20)).build().map_err(|e| e.to_string())?;
+  let mut last_err = String::new();
+  for path in ["/api/dispatch/board", "/api/board", "/api/dispatch/getboard"] {
+    let mut req = client.get(format!("{base}{path}"));
+    if !token.trim().is_empty() { req = req.bearer_auth(token.trim()); }
+    match req.send().await {
+      Ok(resp) if resp.status().is_success() => {
+        let raw: Value = resp.json().await.map_err(|e| format!("服务器 board JSON 解析失败: {e}"))?;
+        let conn = store.conn.lock().map_err(|_| "调度台锁异常".to_string())?;
+        let mut report = import_board(&conn, &raw, &actor)?;
+        if let Some(o) = report.as_object_mut() { o.insert("source".into(), json!(format!("{base}{path}"))); }
+        return Ok(report);
+      }
+      Ok(resp) => last_err = format!("{path} HTTP {}", resp.status()),
+      Err(e) => last_err = format!("{path} {e}"),
+    }
+  }
+  Err(format!("连服务器同步失败：{last_err}"))
 }
 
 /// Open (or reuse) the store for the running app. Called once in setup.

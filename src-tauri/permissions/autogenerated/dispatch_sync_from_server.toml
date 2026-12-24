@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dispatch-sync-from-server"
+description = "Enables the dispatch_sync_from_server command without any pre-configured scope."
+commands.allow = ["dispatch_sync_from_server"]
+
+[[permission]]
+identifier = "deny-dispatch-sync-from-server"
+description = "Denies the dispatch_sync_from_server command without any pre-configured scope."
+commands.deny = ["dispatch_sync_from_server"]

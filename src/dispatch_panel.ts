@@ -52,6 +52,7 @@ let notice = ""; // slip / brief / errors shown in the notice box
 let importText = "";
 let exportText = "";
 let smartText = "";
+let floorView: "all"|"1"|"2"|"boss" = "all";
 
 interface SyncInfo { atMs: number; workers: number; tasks: number; events: number }
 function loadSyncInfo(): SyncInfo | null {
@@ -239,6 +240,24 @@ export function renderDispatchBackendPanel(): string {
       <button id="modal-cancel-btn" class="btn primary" type="button">${tHtml("关闭")}</button>
     </div>
   </div>
+  <div class="dp-3d is-${floorView}">
+    <div class="dp-3d-head"><strong>${tHtml("3D 调度中心")}</strong><span>${tHtml("指挥概览 · AI 席位 · 任务进程单 · 审批日报")}</span>
+      <span class="dp-3d-nav">
+        ${([["all","全景"],["1","一楼 · 执行"],["2","二楼 · 运营"],["boss","姚总"]] as const).map(([v,l])=>`<button class="mini-btn ${floorView===v?"primary-text":""}" data-dp-floor="${v}" type="button">${tHtml(l)}</button>`).join("")}
+      </span></div>
+    <div class="dp-building">
+      <div class="dp-floor dp-floor-boss ${floorView==="all"||floorView==="boss"?"":"is-dim"}"><span class="dp-floor-tag">${tHtml("姚总 · 总裁办公室")}</span>
+        <span class="dp-person" style="--seat:#FACC15"><i>姚</i><em>${tHtml("姚总 拍板")}</em></span>
+        <span class="dp-room">${tHtml("审批")} ${b.approvals.filter(a=>a.status.startsWith("pending")).length} · ${tHtml("日报")} ${b.dailyReports.length}</span></div>
+      <div class="dp-floor ${floorView==="all"||floorView==="2"?"":"is-dim"}"><span class="dp-floor-tag">${tHtml("二楼 · 运营")}</span>
+        ${(b.workers.length?b.workers:[]).filter(w=>["baxter","chatgpt","deepseek","libtv"].includes(w.id)).map(w=>`<button class="dp-person" data-dp-seat="${escapeHtml(w.id)}" type="button" style="--seat:${escapeHtml(w.color)}"><i>${escapeHtml([...w.name][0]??"?")}</i><em>${escapeHtml(w.name)} ${loadOf(w.id)}/${w.capacity}</em></button>`).join("")}
+        <span class="dp-room">${tHtml("统筹 / 策划 / 编剧 / 视频")}</span></div>
+      <div class="dp-floor ${floorView==="all"||floorView==="1"?"":"is-dim"}"><span class="dp-floor-tag">${tHtml("一楼 · 执行")}</span>
+        ${(b.workers.length?b.workers:[]).filter(w=>["lotus","koda","codex","jimeng"].includes(w.id)).map(w=>`<button class="dp-person" data-dp-seat="${escapeHtml(w.id)}" type="button" style="--seat:${escapeHtml(w.color)}"><i>${escapeHtml([...w.name][0]??"?")}</i><em>${escapeHtml(w.name)} ${loadOf(w.id)}/${w.capacity}</em></button>`).join("")}
+        <span class="dp-room">${tHtml("开发 / 复核 / 代码 / 视觉")} · ${tHtml("进行中")} ${count("running")} · ${tHtml("阻塞")} ${count("blocked")}</span></div>
+      <div class="dp-ground">${tHtml("Mr.Y Labs 调度中心")} · ${total} ${tHtml("任务")} · ${completionRate}%</div>
+    </div>
+  </div>
   <div class="dp-metrics">
     ${metrics.map(([label, v]) => `<div class="dp-metric"><span>${escapeHtml(label)}</span><strong>${escapeHtml(v)}</strong></div>`).join("")}
     <div class="dp-metric"><span>${tHtml("待派发 / 已完成")}</span><strong>${count("queued")} / ${done}</strong></div>
@@ -324,6 +343,7 @@ export function renderDispatchBackendPanel(): string {
       ${insights.map((x) => `<div class="dp-insight">${escapeHtml(x)}</div>`).join("")}
       <div class="account-section-title">${tHtml("与空间版同步")}</div>
       <div class="modal-hint">${tHtml("无空间 API 凭据，不能自动实时拉取，不假装已同步。在空间版导出 getboard JSON 粘贴到下方一键同步；导出 Labs board JSON 可回空间导入。")}</div>
+      <div class="dp-new"><input id="dp-server-url" class="modal-input" placeholder="${tHtml("调度台服务器地址 https://…")}" value="${escapeHtml(localStorage.getItem("mrylabs.dispatchServerUrl")||"")}" /><input id="dp-server-token" class="modal-input" type="password" placeholder="${tHtml("令牌（可选，不保存）")}" /><button id="dp-server-sync" class="btn primary" type="button">${tHtml("连服务器同步")}</button></div>
       <textarea id="dp-import" class="modal-input" rows="3" placeholder="${tHtml("粘贴空间 getboard JSON（workers/tasks/events…）")}">${escapeHtml(importText)}</textarea>
       <div class="dp-card-actions">
         <button id="dp-import-go" class="btn primary" type="button">${tHtml("一键同步导入")}</button>
@@ -418,6 +438,7 @@ function exportBoardJson(b: Board): string {
 
 export function bindDispatchBackendPanel(rerender: () => void): void {
   const actor = "manager";
+  document.querySelectorAll("[data-dp-floor]").forEach((el)=>el.addEventListener("click",()=>{ floorView=(el as HTMLElement).dataset.dpFloor as typeof floorView; rerender(); }));
   const val = (sel: string) =>
     document.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(sel)?.value.trim() ?? "";
   const run = async (fn: () => Promise<unknown>) => {
@@ -577,7 +598,14 @@ export function bindDispatchBackendPanel(rerender: () => void): void {
   document.querySelector<HTMLTextAreaElement>("#dp-import")?.addEventListener("input", (ev) => {
     importText = (ev.currentTarget as HTMLTextAreaElement).value;
   });
-  document.querySelector("#dp-import-go")?.addEventListener("click", () => void run(async () => {
+  document.querySelector("#dp-server-sync")?.addEventListener("click", () => void run(async () => {
+      const url = val("#dp-server-url"); if (!url) { notice = t("请填调度台服务器地址"); return; }
+      localStorage.setItem("mrylabs.dispatchServerUrl", url);
+      const r = await invoke<{workers:number;tasks:number;events:number;source:string}>("dispatch_sync_from_server", { actor, baseUrl: url, token: val("#dp-server-token") });
+      localStorage.setItem(SYNC_KEY, JSON.stringify({ atMs: Date.now(), workers: r.workers, tasks: r.tasks, events: r.events }));
+      notice = `${t("已连服务器同步")}：${r.source} · ${r.workers}/${r.tasks}/${r.events}`;
+    }));
+    document.querySelector("#dp-import-go")?.addEventListener("click", () => void run(async () => {
     const text = val("#dp-import");
     if (!text) { notice = t("请先粘贴空间 getboard JSON"); return; }
     const report = await invoke<{

@@ -23956,6 +23956,7 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
       } catch {
       }
       await saveServerTokenEncrypted(cur.tokenDraft.trim());
+      try { if (url) localStorage.setItem("mrylabs.dispatchServerUrl", url); } catch {}
       cur.hint = t("已保存名称/地址，令牌已 AES-GCM 加密存本机（不回显、不进日志）。点「一键联调」实测 status/logs/files。");
       render();
     });
@@ -24007,6 +24008,10 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
         return false;
       } finally { cur.busy = false; render(); }
     };
+    if (cur.endpointUrl.trim() && !(cur as unknown as {autoSynced?:boolean}).autoSynced) {
+      (cur as unknown as {autoSynced?:boolean}).autoSynced = true;
+      void (async () => { for (const [a,l] of [["status",t("状态/资源")],["logs",t("日志")],["files",t("文件")]] as const) { await callServer(a,l); if (cur.locked) break; } cur.hint = t("已从服务器同步（{0}）", cur.modeLabel || t("mode 未确认")); render(); })();
+    }
     document.querySelector("#server-desktop-btn")?.addEventListener("click", () => {
       if (cur.desktopUrl && /^https:\/\/[^\s@]+$/i.test(cur.desktopUrl)) {
         void invoke("open_external_url", { url: cur.desktopUrl }).catch(() => {});

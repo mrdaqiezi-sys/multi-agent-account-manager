@@ -36,7 +36,7 @@ mod welfare;
 use dispatch::{
   dispatch_comment, dispatch_create_notification, dispatch_create_task, dispatch_decide_approval,
   dispatch_delete_task, dispatch_delete_worker, dispatch_dispatch_task, dispatch_get_board,
-  dispatch_import_board, dispatch_notification_action, dispatch_report_result,
+  dispatch_import_board, dispatch_sync_from_server, dispatch_notification_action, dispatch_report_result,
   dispatch_submit_approval, dispatch_summarize_approval, dispatch_update_task,
   dispatch_upsert_daily_report, dispatch_upsert_worker, dispatch_withdraw_approval,
 };
@@ -4450,6 +4450,7 @@ pub fn run() {
       dispatch_create_notification,
       dispatch_notification_action,
       dispatch_import_board,
+      dispatch_sync_from_server,
       server_console_request,
       save_proxy_pool,
       rotate_account_proxy_session,

@@ -17931,3 +17931,16 @@ html,body,#app{background:var(--app-bg-solid)}
   .server-card{width:calc(100vw - 8px);max-width:calc(100vw - 8px);max-height:96dvh;padding:14px}
   .server-sections{grid-template-columns:1fr}
 }
+
+/* 3D 调度中心大楼漫游 */
+.dp-3d{margin:12px 0;border:1px solid var(--border);border-radius:16px;padding:12px;background:linear-gradient(180deg,rgba(56,189,248,.14),transparent)}
+.dp-3d-head{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.dp-3d-head span{color:var(--text-sub);font-size:12px}.dp-3d-nav{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+.dp-building{perspective:900px;display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.dp-floor{transform:rotateX(8deg);transform-origin:bottom;display:flex;gap:12px;align-items:center;flex-wrap:wrap;min-height:74px;padding:12px 16px;border:1px solid var(--border);border-radius:12px;background:linear-gradient(90deg,rgba(255,255,255,.55),rgba(148,163,184,.18));box-shadow:0 10px 18px rgba(15,23,42,.12)}
+.dp-floor.is-dim{opacity:.28}.dp-floor-boss{background:linear-gradient(90deg,rgba(250,204,21,.28),rgba(255,255,255,.4))}
+.dp-floor-tag{font-weight:800}.dp-room{margin-left:auto;color:var(--text-sub);font-size:12px}
+.dp-person{display:flex;flex-direction:column;align-items:center;gap:2px;background:none;border:0;color:inherit;cursor:pointer}
+.dp-person i{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;background:var(--seat);color:#0B1220;font-style:normal;font-weight:800;box-shadow:0 6px 12px rgba(15,23,42,.2)}
+.dp-person em{font-style:normal;font-size:11px}
+.dp-ground{text-align:center;color:var(--text-sub);font-size:12px;padding:4px}
+.dp-3d.is-1 .dp-floor:not(.is-dim),.dp-3d.is-2 .dp-floor:not(.is-dim),.dp-3d.is-boss .dp-floor:not(.is-dim){transform:rotateX(0) scale(1.01)}
