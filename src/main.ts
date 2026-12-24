@@ -9929,6 +9929,7 @@ function renderUpdateModal(): string {
     const noteText = res.releaseNotes.trim();
     if (hasUpdate) {
       bodyHtml += `<div class="update-notes">${escapeHtml(noteText || t("包含稳定性改进与问题修复。"))}</div>`;
+      bodyHtml += `<div class="modal-desc">${tHtml("支持跨版本升级，可直接升到最新版，无需逐版升级。")}</div>`;
       if (!res.downloadUrl) {
         bodyHtml += `<div class="modal-desc">${tHtml("当前发布尚未包含本平台自动安装包，请稍后再试或联系管理员获取安装包。")}</div>`;
       }

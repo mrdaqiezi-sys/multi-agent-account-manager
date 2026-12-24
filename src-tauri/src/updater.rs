@@ -195,6 +195,13 @@ fn parse_version(raw: &str) -> ParsedVersion {
   ParsedVersion { nums, is_prerelease }
 }
 
+/// 允许跨版本升级：只要目标版本高于当前版本即可直接升到最新版，
+/// 不要求逐版升级（全量包安装，Win/Mac/Android 三端共用此规则）。
+/// 等版本与降级仍拒绝。
+fn is_cross_version_upgrade_allowed(current: &str, target: &str) -> bool {
+  is_newer_version(current, target)
+}
+
 fn is_newer_version(current: &str, latest: &str) -> bool {
   let c = parse_version(current);
   let l = parse_version(latest);
@@ -460,7 +467,7 @@ fn manifest_to_update_result(
     return None;
   }
   let asset = manifest.platforms.get(platform_key);
-  let has_update = is_newer_version(current_version, &latest_version);
+  let has_update = is_cross_version_upgrade_allowed(current_version, &latest_version);
   Some(UpdateCheckResult {
     current_version: current_version.to_string(),
     latest_version,
@@ -540,7 +547,7 @@ pub async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResult, Str
   let release: GithubRelease =
     serde_json::from_str(&body).map_err(|e| format!("解析更新信息失败: {e}"))?;
   let latest_version = clean_version(&release.tag_name).to_string();
-  let has_update = is_newer_version(&current_version, &latest_version);
+  let has_update = is_cross_version_upgrade_allowed(&current_version, &latest_version);
   let asset = select_github_asset(&release.assets, platform_key);
 
   Ok(UpdateCheckResult {
@@ -1003,7 +1010,7 @@ pub async fn download_and_install_update(
 ) -> Result<InstallUpdateOutcome, String> {
   let validated_url = validate_download_url(&req.download_url)?;
   let current_version = app.package_info().version.to_string();
-  if !is_newer_version(&current_version, &req.version) {
+  if !is_cross_version_upgrade_allowed(&current_version, &req.version) {
     return Err("目标版本不高于当前版本，拒绝降级/重装".to_string());
   }
   let platform_key = crate::platform::current_platform_name();
@@ -1360,6 +1367,14 @@ mod tests {
     assert!(!is_newer_version("0.9.12", "0.9.12"));
     assert!(!is_newer_version("0.9.12", "0.9.11"));
     assert!(is_newer_version("0.9.12", "0.9.13"));
+    // 跨版本升级：跳多版、跨大版本直接升最新均允许
+    assert!(is_cross_version_upgrade_allowed("0.9.13", "0.9.24"));
+    assert!(is_cross_version_upgrade_allowed("0.9.13", "1.0.0"));
+    assert!(is_cross_version_upgrade_allowed("0.9.13", "2.3.4"));
+    assert!(is_cross_version_upgrade_allowed("v0.9.13", "v0.9.24"));
+    // 等版本/降级仍拒绝
+    assert!(!is_cross_version_upgrade_allowed("0.9.24", "0.9.24"));
+    assert!(!is_cross_version_upgrade_allowed("0.9.24", "0.9.13"));
   }
 
 }
