@@ -97,8 +97,18 @@ impl Drop for Engine {
   }
 }
 
+struct ClashChild(std::process::Child);
+
+impl Drop for ClashChild {
+  fn drop(&mut self) {
+    let _ = self.0.kill();
+    let _ = self.0.wait();
+  }
+}
+
 struct Runtime {
-  _engine: Engine,
+  _engine: Option<Engine>,
+  _clash_child: Option<ClashChild>,
   signature: [u8; 32],
   pools: HashMap<String, Vec<PoolLocalNode>>,
   chained: HashMap<String, Url>,
@@ -240,6 +250,78 @@ fn partition_valid_nodes_mobile(
 
 fn loopback_url(port: u16) -> Url {
   Url::parse(&super::local_proxy_url(port)).expect("valid loopback proxy URL")
+}
+
+fn clash_bin_mobile() -> Option<std::path::PathBuf> {
+  #[cfg(target_os = "android")]
+  {
+    crate::clash_core::resolve_android_clash_core()
+  }
+  #[cfg(not(target_os = "android"))]
+  {
+    None
+  }
+}
+
+/// Start the Clash core for Clash-origin nodes (verbatim proxies).
+/// Returns the child; listeners are `ports` (one per node).
+fn start_clash_mobile(
+  bin: &std::path::Path,
+  nodes: &[&SubscriptionNode],
+  ports: &[u16],
+  controller_port: u16,
+  enable_ipv6: bool,
+  allow_skip_cert_verify: bool,
+) -> Result<ClashChild, String> {
+  let bindings: Vec<(u16, usize)> = ports
+    .iter()
+    .copied()
+    .enumerate()
+    .map(|(idx, port)| (port, idx))
+    .collect();
+  let secret = super::local_inbound_credentials().1.clone();
+  let cfg = crate::clash_core::build_clash_config(
+    nodes,
+    &bindings,
+    &crate::clash_core::ClashConfigOptions {
+      controller_port,
+      secret: &secret,
+      inbound_user: &super::local_inbound_credentials().0,
+      inbound_pass: &super::local_inbound_credentials().1,
+      bypass_iface: None,
+      enable_ipv6,
+      allow_skip_cert_verify,
+    },
+  );
+  let yaml = crate::clash_core::clash_config_yaml(&cfg)?;
+  #[cfg(target_os = "android")]
+  let mut child = crate::clash_core::spawn_android_clash_core(bin, &yaml)?;
+  #[cfg(not(target_os = "android"))]
+  let mut child = {
+    let _ = yaml;
+    return Err("当前平台不支持 Clash 内核".to_string());
+  };
+  let mut wait_ports: Vec<u16> = ports.to_vec();
+  wait_ports.push(controller_port);
+  for _ in 0..30 {
+    if let Ok(Some(status)) = child.try_wait() {
+      return Err(format!("Clash 内核启动后异常退出 ({status})"));
+    }
+    let ready = wait_ports.iter().all(|port| {
+      std::net::TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], *port)),
+        std::time::Duration::from_millis(120),
+      )
+      .is_ok()
+    });
+    if ready {
+      return Ok(ClashChild(child));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(100));
+  }
+  let _ = child.kill();
+  let _ = child.wait();
+  Err("等待 Clash 内核本地端口就绪超时".to_string())
 }
 
 pub fn get_pool_local_nodes(pool_id: &str) -> Vec<PoolLocalNode> {
@@ -419,9 +501,51 @@ pub async fn sync_runtime(
       }
       return Ok(());
     }
+    let allow_skip = super::allow_skip_cert_verify();
     let next = (|| {
-      engine_api()?;
-      let mut active_entries = entries;
+      // Dual-core: Clash-origin nodes on the Clash core (verbatim),
+      // the rest on sing-box. Clash start failure falls back to sing-box.
+      let clash_bin = clash_bin_mobile();
+      let (mut clash_entries, mut active_entries): (Vec<_>, Vec<_>) = match &clash_bin {
+        Some(_) => entries
+          .into_iter()
+          .partition(|(_, node)| node.clash_proxy.is_some()),
+        None => (Vec::new(), entries),
+      };
+      let mut clash_child: Option<ClashChild> = None;
+      let mut clash_ports: Vec<u16> = Vec::new();
+      if let (Some(bin), false) = (&clash_bin, clash_entries.is_empty()) {
+        let ports_res = allocate_ports(clash_entries.len() + 1);
+        match ports_res {
+          Ok(ports) => {
+            let nodes: Vec<_> = clash_entries.iter().map(|(_, n)| n).collect();
+            match start_clash_mobile(
+              bin,
+              &nodes,
+              &ports[1..],
+              ports[0],
+              enable_ipv6,
+              allow_skip,
+            ) {
+              Ok(child) => {
+                clash_child = Some(child);
+                clash_ports = ports[1..].to_vec();
+              }
+              Err(err) => {
+                eprintln!("[clash-core-mobile] start failed, falling back to sing-box: {err}");
+                active_entries.extend(clash_entries.drain(..));
+              }
+            }
+          }
+          Err(err) => {
+            eprintln!("[clash-core-mobile] port alloc failed, falling back: {err}");
+            active_entries.extend(clash_entries.drain(..));
+          }
+        }
+      }
+      if !active_entries.is_empty() || relay_spec.is_some() {
+        engine_api()?;
+      }
       let mut next_skipped: HashMap<(String, String), String> = HashMap::new();
       if !active_entries.is_empty() {
         let node_refs: Vec<_> = active_entries.iter().map(|(_, node)| node).collect();
@@ -442,7 +566,7 @@ pub async fn sync_runtime(
           if let Ok(mut guard) = MOBILE_POOL_SKIPPED_NODES.lock() {
             *guard = Some(next_skipped.clone());
           }
-          if active_entries.is_empty() && relay_spec.is_none() {
+          if active_entries.is_empty() && clash_entries.is_empty() && relay_spec.is_none() {
             let first_reason = invalid_idx
               .first()
               .map(|(_, r)| r.as_str())
@@ -494,11 +618,27 @@ pub async fn sync_runtime(
           }
         }
       }
-      let (pool_ports, relay_port, chain_ports, engine) = match started {
-        Some(quad) => quad,
-        None => return Err(last_err.unwrap_or_else(|| "启动移动端 sing-box 失败".to_string())),
+      let (pool_ports, relay_port, chain_ports, engine) = if active_entries.is_empty()
+        && relay_spec.is_none()
+        && chained_specs.is_empty()
+      {
+        (Vec::new(), None, Vec::new(), None)
+      } else {
+        match started {
+          Some((pp, rp, cp, eng)) => (pp, rp, cp, Some(eng)),
+          None => {
+            return Err(last_err.unwrap_or_else(|| "启动移动端 sing-box 失败".to_string()))
+          }
+        }
       };
       let mut pools = HashMap::<String, Vec<PoolLocalNode>>::new();
+      for ((pool_id, node), port) in clash_entries.into_iter().zip(clash_ports) {
+        pools.entry(pool_id).or_default().push(PoolLocalNode {
+          node_id: node.id,
+          name: node.name,
+          url: loopback_url(port),
+        });
+      }
       for ((pool_id, node), port) in active_entries.into_iter().zip(pool_ports) {
         pools.entry(pool_id).or_default().push(PoolLocalNode {
           node_id: node.id,
@@ -513,6 +653,7 @@ pub async fn sync_runtime(
       }
       Ok(Runtime {
         _engine: engine,
+        _clash_child: clash_child,
         signature,
         pools,
         chained,
@@ -550,6 +691,111 @@ pub async fn sync_runtime(
 }
 
 pub async fn test_subscription_nodes_temp(
+  app: &AppHandle,
+  nodes: &[SubscriptionNode],
+  bypass_tun: bool,
+  allow_skip_cert_verify: bool,
+  enable_ipv6: bool,
+  target_url: Option<&str>,
+) -> Result<Vec<NodeProbe>, String> {
+  // Clash-origin nodes: test through the Clash core (verbatim proxies).
+  if let Some(bin) = clash_bin_mobile() {
+    let (clash_nodes, rest): (Vec<SubscriptionNode>, Vec<SubscriptionNode>) = nodes
+      .iter()
+      .cloned()
+      .partition(|n| n.enabled && n.clash_proxy.is_some());
+    if !clash_nodes.is_empty() {
+      match test_clash_nodes_mobile(
+        bin,
+        clash_nodes.clone(),
+        allow_skip_cert_verify,
+        enable_ipv6,
+        target_url.map(ToString::to_string),
+      )
+      .await
+      {
+        Ok(mut results) => {
+          if !rest.is_empty() {
+            let mut rest_results = test_subscription_nodes_singbox(
+              app,
+              &rest,
+              bypass_tun,
+              allow_skip_cert_verify,
+              enable_ipv6,
+              target_url,
+            )
+            .await?;
+            results.append(&mut rest_results);
+          }
+          return Ok(results);
+        }
+        Err(err) => {
+          eprintln!("[clash-core-mobile] test failed, falling back to sing-box: {err}");
+        }
+      }
+    }
+  }
+  test_subscription_nodes_singbox(
+    app,
+    nodes,
+    bypass_tun,
+    allow_skip_cert_verify,
+    enable_ipv6,
+    target_url,
+  )
+  .await
+}
+
+async fn test_clash_nodes_mobile(
+  bin: std::path::PathBuf,
+  nodes: Vec<SubscriptionNode>,
+  allow_skip_cert_verify: bool,
+  enable_ipv6: bool,
+  target_url: Option<String>,
+) -> Result<Vec<NodeProbe>, String> {
+  let (child, endpoints) = tokio::task::spawn_blocking(move || {
+    let ports = allocate_ports(nodes.len() + 1)?;
+    let refs: Vec<_> = nodes.iter().collect();
+    let child = start_clash_mobile(
+      &bin,
+      &refs,
+      &ports[1..],
+      ports[0],
+      enable_ipv6,
+      allow_skip_cert_verify,
+    )?;
+    let endpoints: Vec<_> = nodes.into_iter().zip(ports[1..].iter().copied()).collect();
+    Ok::<_, String>((child, endpoints))
+  })
+  .await
+  .map_err(|e| format!("Clash 内核测速任务失败: {e}"))??;
+  let results = stream::iter(endpoints)
+    .map(|(node, port)| {
+      let target_ref = target_url.clone();
+      async move {
+        let outcome = crate::platform::test_proxy_node_for_target(
+          loopback_url(port).as_str(),
+          target_ref.as_deref(),
+        )
+        .await
+        .and_then(|result| {
+          if result.ok {
+            Ok((result.latency_ms, format!("{} · Clash 内核", result.message)))
+          } else {
+            Err(result.message)
+          }
+        });
+        (node.id, node.name, outcome)
+      }
+    })
+    .buffer_unordered(6)
+    .collect::<Vec<_>>()
+    .await;
+  drop(child);
+  Ok(results)
+}
+
+async fn test_subscription_nodes_singbox(
   _app: &AppHandle,
   nodes: &[SubscriptionNode],
   _bypass_tun: bool,

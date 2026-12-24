@@ -362,11 +362,13 @@ pub(crate) fn sanitize_singbox_outbound(ob: &mut serde_json::Map<String, Value>)
         let (clean, ed) = split_early_data(&path);
         if ed.is_some() {
           tr.insert("path".to_string(), json!(clean));
-          tr.entry("max_early_data".to_string())
-            .or_insert_with(|| json!(ed.unwrap()));
-          tr.entry("early_data_header_name".to_string())
-            .or_insert_with(|| json!("Sec-WebSocket-Protocol"));
         }
+        // Early-data is only an optimization; sending it to a server that
+        // does not support it hangs the handshake (verified locally).
+        // Strip it unconditionally on the sing-box path; the Clash core
+        // path keeps the subscription's original ws-opts.
+        tr.remove("max_early_data");
+        tr.remove("early_data_header_name");
       }
     }
   }
@@ -568,15 +570,8 @@ fn build_transport_object(
       let mut obj = serde_json::Map::new();
       obj.insert("type".to_string(), json!("ws"));
       if let Some(p) = path.filter(|s| !s.is_empty()) {
-        let (clean, ed) = split_early_data(&p);
+        let (clean, _ed) = split_early_data(&p);
         obj.insert("path".to_string(), json!(clean));
-        if let Some(ed) = ed {
-          obj.insert("max_early_data".to_string(), json!(ed));
-          obj.insert(
-            "early_data_header_name".to_string(),
-            json!("Sec-WebSocket-Protocol"),
-          );
-        }
       }
       if let Some(h) = host.filter(|s| !s.is_empty()) {
         obj.insert("headers".to_string(), json!({ "Host": h }));
@@ -614,15 +609,8 @@ fn build_transport_object(
       let mut obj = serde_json::Map::new();
       obj.insert("type".to_string(), json!("httpupgrade"));
       if let Some(p) = path.filter(|s| !s.is_empty()) {
-        let (clean, ed) = split_early_data(&p);
+        let (clean, _ed) = split_early_data(&p);
         obj.insert("path".to_string(), json!(clean));
-        if let Some(ed) = ed {
-          obj.insert("max_early_data".to_string(), json!(ed));
-          obj.insert(
-            "early_data_header_name".to_string(),
-            json!("Sec-WebSocket-Protocol"),
-          );
-        }
       }
       if let Some(h) = host
         .and_then(|raw| raw.split(',').next().map(|s| s.trim().to_string()))
@@ -650,6 +638,7 @@ fn make_node(protocol: &str, name: String, server: String, port: u16, outbound: 
     server,
     port,
     outbound,
+    clash_proxy: None,
     enabled: true,
   }
 }
@@ -802,17 +791,9 @@ fn convert_clash_proxy_to_node(obj: &Value) -> Option<SubscriptionNode> {
             map.insert("headers".to_string(), Value::Object(hdr_map));
           }
         }
-        if let Some(max_ed) = ws_opts.and_then(|w| w.get("max-early-data")).and_then(|v| v.as_u64()) {
-          if max_ed > 0 {
-            map.insert("max_early_data".to_string(), json!(max_ed));
-          }
-        }
-        if let Some(ed_hdr) = ws_opts
-          .and_then(|w| w.get("early-data-header-name"))
-          .and_then(val_as_str)
-        {
-          map.insert("early_data_header_name".to_string(), json!(ed_hdr));
-        }
+        // max-early-data / early-data-header-name intentionally not copied
+        // to sing-box (hangs unsupported servers); clash_proxy keeps them
+        // verbatim for the Clash core path.
       }
       tr
     }
@@ -1605,7 +1586,10 @@ pub fn parse_subscription_content(raw: &str) -> Result<Vec<SubscriptionNode>, St
     if let Some(yaml_val) = parsed_yaml {
       if let Some(proxies) = yaml_val.get("proxies").and_then(|v| v.as_array()) {
         for p in proxies {
-          if let Some(node) = convert_clash_proxy_to_node(p) {
+          if let Some(mut node) = convert_clash_proxy_to_node(p) {
+            // Preserve the subscription's proxy object verbatim for the
+            // Clash core; sing-box outbound remains the fallback path.
+            node.clash_proxy = Some(p.clone());
             push_unique_node(&mut nodes, &mut seen_ids, node);
           }
         }
@@ -2519,12 +2503,19 @@ mod desktop_runtime {
   use std::sync::{Mutex, OnceLock};
   use tauri::{AppHandle, Manager};
 
+  #[derive(Clone, Copy, PartialEq, Eq)]
+  enum CoreKind {
+    SingBox,
+    Clash,
+  }
+
   struct ManagedChild {
     config_hash: String,
     config_path: PathBuf,
     bin_path: PathBuf,
     ports: Vec<u16>,
     child: Child,
+    core: CoreKind,
   }
 
   static SYNC_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -2533,6 +2524,7 @@ mod desktop_runtime {
     std::sync::atomic::AtomicBool::new(false);
   static WATCHDOG_STARTED: OnceLock<()> = OnceLock::new();
   static CHILD_STATE: OnceLock<Mutex<Option<ManagedChild>>> = OnceLock::new();
+  static CLASH_CHILD_STATE: OnceLock<Mutex<Option<ManagedChild>>> = OnceLock::new();
   static POOL_LOCAL_URLS: OnceLock<std::sync::RwLock<HashMap<String, Vec<PoolLocalNode>>>> =
     OnceLock::new();
   static POOL_SKIPPED_NODES: OnceLock<std::sync::RwLock<HashMap<(String, String), String>>> =
@@ -2611,27 +2603,31 @@ mod desktop_runtime {
   }
 
   pub fn is_runtime_alive() -> bool {
-    let Some(lock) = CHILD_STATE.get() else {
-      return false;
-    };
-    let Ok(mut guard) = lock.lock() else {
-      return false;
-    };
-    let Some(ref mut managed) = *guard else {
-      return false;
-    };
-    matches!(managed.child.try_wait(), Ok(None))
+    for state in [&CHILD_STATE, &CLASH_CHILD_STATE] {
+      if let Some(lock) = state.get() {
+        if let Ok(mut guard) = lock.lock() {
+          if let Some(ref mut managed) = *guard {
+            if matches!(managed.child.try_wait(), Ok(None)) {
+              return true;
+            }
+          }
+        }
+      }
+    }
+    false
   }
 
   pub fn is_managed_local_port(port: u16) -> bool {
     if port == 0 {
       return false;
     }
-    if let Some(lock) = CHILD_STATE.get() {
-      if let Ok(guard) = lock.lock() {
-        if let Some(ref managed) = *guard {
-          if managed.ports.contains(&port) {
-            return true;
+    for state in [&CHILD_STATE, &CLASH_CHILD_STATE] {
+      if let Some(lock) = state.get() {
+        if let Ok(guard) = lock.lock() {
+          if let Some(ref managed) = *guard {
+            if managed.ports.contains(&port) {
+              return true;
+            }
           }
         }
       }
@@ -2746,6 +2742,81 @@ mod desktop_runtime {
     Ok(child)
   }
 
+  fn spawn_clash_process(bin: &PathBuf, config_path: &PathBuf) -> Result<Child, String> {
+    let work_dir = config_path
+      .parent()
+      .map(|d| d.to_path_buf())
+      .unwrap_or_else(|| PathBuf::from("."));
+    let mut cmd = Command::new(bin);
+    cmd
+      .arg("-d")
+      .arg(&work_dir)
+      .arg("-f")
+      .arg(config_path)
+      .stdin(Stdio::null())
+      .stdout(Stdio::null())
+      .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+      use std::os::windows::process::CommandExt;
+      const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+      cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let child = cmd
+      .spawn()
+      .map_err(|e| format!("启动 Clash 内核失败: {e}"))?;
+    #[cfg(windows)]
+    crate::platform::assign_child_to_kill_on_close_job(&child);
+    Ok(child)
+  }
+
+  fn spawn_core_process(
+    core: CoreKind,
+    bin: &PathBuf,
+    config_path: &PathBuf,
+  ) -> Result<Child, String> {
+    match core {
+      CoreKind::SingBox => spawn_singbox_process(bin, config_path),
+      CoreKind::Clash => spawn_clash_process(bin, config_path),
+    }
+  }
+
+  fn check_clash_config(bin: &PathBuf, config_path: &PathBuf) -> Result<(), String> {
+    let work_dir = config_path
+      .parent()
+      .map(|d| d.to_path_buf())
+      .unwrap_or_else(|| PathBuf::from("."));
+    let mut cmd = Command::new(bin);
+    cmd
+      .arg("-t")
+      .arg("-d")
+      .arg(&work_dir)
+      .arg("-f")
+      .arg(config_path)
+      .stdin(Stdio::null())
+      .stdout(Stdio::piped())
+      .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+      use std::os::windows::process::CommandExt;
+      const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+      cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd
+      .output()
+      .map_err(|e| format!("校验 Clash 内核配置失败: {e}"))?;
+    if output.status.success() {
+      Ok(())
+    } else {
+      let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+      );
+      Err(combined.trim().chars().take(240).collect())
+    }
+  }
+
   async fn wait_ports_ready(ports: &[u16], child: &mut Child) -> Result<(), String> {
     let mut check_ports: Vec<u16> = Vec::new();
     if let Some(&first) = ports.first() {
@@ -2805,34 +2876,45 @@ mod desktop_runtime {
           if consecutive_failures >= 5 {
             continue;
           }
-          let exited_info = CHILD_STATE.get().and_then(|lock| {
-            lock.lock().ok().and_then(|mut guard| {
-              let managed = guard.as_mut()?;
-              if matches!(managed.child.try_wait(), Ok(Some(_))) && managed.config_path.is_file() {
-                Some((
-                  managed.config_hash.clone(),
-                  managed.bin_path.clone(),
-                  managed.config_path.clone(),
-                  managed.ports.clone(),
-                ))
-              } else {
-                if last_healthy.elapsed() >= Duration::from_secs(60) {
-                  backoff_secs = 15;
-                  consecutive_failures = 0;
+          let mut exited_info = None;
+          for state in [&CHILD_STATE, &CLASH_CHILD_STATE] {
+            if exited_info.is_some() {
+              break;
+            }
+            exited_info = state.get().and_then(|lock| {
+              lock.lock().ok().and_then(|mut guard| {
+                let managed = guard.as_mut()?;
+                if matches!(managed.child.try_wait(), Ok(Some(_))) && managed.config_path.is_file() {
+                  Some((
+                    managed.config_hash.clone(),
+                    managed.bin_path.clone(),
+                    managed.config_path.clone(),
+                    managed.ports.clone(),
+                    managed.core,
+                  ))
+                } else {
+                  if last_healthy.elapsed() >= Duration::from_secs(60) {
+                    backoff_secs = 15;
+                    consecutive_failures = 0;
+                  }
+                  None
                 }
-                None
-              }
-            })
-          });
-          let Some((expected_hash, bin_path, config_path, ports)) = exited_info else {
+              })
+            });
+          }
+          let Some((expected_hash, bin_path, config_path, ports, core)) = exited_info else {
             continue;
           };
-          match spawn_singbox_process(&bin_path, &config_path) {
+          match spawn_core_process(core, &bin_path, &config_path) {
             Ok(mut new_child) => {
               if wait_ports_ready(&ports, &mut new_child).await.is_ok() {
                 let _ = spawn_stderr_drainer(&mut new_child, true);
                 let mut swapped = false;
-                if let Some(lock) = CHILD_STATE.get() {
+                let state = match core {
+                  CoreKind::SingBox => &CHILD_STATE,
+                  CoreKind::Clash => &CLASH_CHILD_STATE,
+                };
+                if let Some(lock) = state.get() {
                   if let Ok(mut guard) = lock.lock() {
                     if let Some(ref mut managed) = *guard {
                       if managed.config_hash == expected_hash {
@@ -2871,12 +2953,14 @@ mod desktop_runtime {
 
   pub fn shutdown_all() {
     SHUTDOWN_REQUESTED.store(true, Ordering::Relaxed);
-    if let Some(lock) = CHILD_STATE.get() {
-      if let Ok(mut guard) = lock.lock() {
-        if let Some(mut managed) = guard.take() {
-          let _ = managed.child.kill();
-          let _ = managed.child.wait();
-          let _ = std::fs::remove_file(&managed.config_path);
+    for state in [&CHILD_STATE, &CLASH_CHILD_STATE] {
+      if let Some(lock) = state.get() {
+        if let Ok(mut guard) = lock.lock() {
+          if let Some(mut managed) = guard.take() {
+            let _ = managed.child.kill();
+            let _ = managed.child.wait();
+            let _ = std::fs::remove_file(&managed.config_path);
+          }
         }
       }
     }
@@ -3221,6 +3305,15 @@ mod desktop_runtime {
       hasher.update(if *bypass { b"1" } else { b"0" });
       hasher.update(b"|");
       hasher.update(node.outbound.to_string().as_bytes());
+      hasher.update(b"|");
+      hasher.update(
+        node
+          .clash_proxy
+          .as_ref()
+          .map(|v| v.to_string())
+          .unwrap_or_default()
+          .as_bytes(),
+      );
       hasher.update(b"\n");
     }
     if let Some(ref rs) = relay_spec {
@@ -3240,20 +3333,79 @@ mod desktop_runtime {
     let next_hash = format!("{:x}", hasher.finalize());
 
     {
-      let lock = CHILD_STATE.get_or_init(|| Mutex::new(None));
-      if let Ok(mut guard) = lock.lock() {
-        if let Some(ref mut existing) = *guard {
-          if existing.config_hash == next_hash && matches!(existing.child.try_wait(), Ok(None)) {
-            return Ok(());
+      let mut any_alive = false;
+      let mut all_match = true;
+      for state in [&CHILD_STATE, &CLASH_CHILD_STATE] {
+        let lock = state.get_or_init(|| Mutex::new(None));
+        if let Ok(mut guard) = lock.lock() {
+          if let Some(ref mut existing) = *guard {
+            if existing.config_hash == next_hash
+              && matches!(existing.child.try_wait(), Ok(None))
+            {
+              any_alive = true;
+            } else {
+              all_match = false;
+            }
           }
         }
+      }
+      if any_alive && all_match {
+        return Ok(());
+      }
+    }
+
+    let rt_dir = runtime_dir(app)?;
+    let allow_skip = pools.iter().any(|p| p.allow_skip_cert_verify);
+
+    // Dual-core split: Clash-origin nodes run on the Clash core with their
+    // subscription proxy objects verbatim (Clash Verge pattern); URI /
+    // sing-box-origin nodes, relay and chained accounts stay on sing-box.
+    let clash_bin = crate::clash_core::resolve_clash_core_binary();
+    let (mut clash_items, mut active_items): (
+      Vec<(String, &SubscriptionNode, bool)>,
+      Vec<(String, &SubscriptionNode, bool)>,
+    ) = match &clash_bin {
+      Some(_) => flat_items
+        .into_iter()
+        .partition(|(_, node, _)| node.clash_proxy.is_some()),
+      None => (Vec::new(), flat_items),
+    };
+
+    // Pre-validate the Clash config; on failure fall back to sing-box
+    // translation for those nodes instead of breaking the pool.
+    if let (Some(bin), false) = (&clash_bin, clash_items.is_empty()) {
+      let nodes: Vec<&SubscriptionNode> = clash_items.iter().map(|(_, n, _)| *n).collect();
+      let bindings: Vec<(u16, usize)> = (0..nodes.len()).map(|i| (0, i)).collect();
+      let secret = local_inbound_credentials().1.clone();
+      let cfg = crate::clash_core::build_clash_config(
+        &nodes,
+        &bindings,
+        &crate::clash_core::ClashConfigOptions {
+          controller_port: 0,
+          secret: &secret,
+          inbound_user: &local_inbound_credentials().0,
+          inbound_pass: &local_inbound_credentials().1,
+          bypass_iface: bypass_iface.as_deref(),
+          enable_ipv6: relay.enable_ipv6,
+          allow_skip_cert_verify: allow_skip,
+        },
+      );
+      let check_res = crate::clash_core::clash_config_yaml(&cfg).and_then(|yaml| {
+        let seq = CONFIG_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = rt_dir.join(format!("clash-core-check-{seq}.yaml"));
+        write_singbox_config_file(&tmp_path, yaml.as_bytes())
+          .map_err(|e| format!("写入 Clash 内核校验配置失败: {e}"))?;
+        let res = check_clash_config(bin, &tmp_path);
+        let _ = std::fs::remove_file(&tmp_path);
+        res
+      });
+      if let Err(err) = check_res {
+        eprintln!("[clash-core] config check failed, falling back to sing-box: {err}");
+        active_items.extend(clash_items.drain(..));
       }
     }
 
     let bin = resolve_singbox_binary()?;
-    let rt_dir = runtime_dir(app)?;
-
-    let mut active_items = flat_items;
     let mut next_skipped: HashMap<(String, String), String> = HashMap::new();
     if !active_items.is_empty() {
       let node_refs: Vec<&SubscriptionNode> = active_items.iter().map(|(_, n, _)| *n).collect();
@@ -3284,7 +3436,7 @@ mod desktop_runtime {
           .into_iter()
           .map(|i| active_items[i].clone())
           .collect();
-        if active_items.is_empty() && relay_spec.is_none() {
+        if active_items.is_empty() && clash_items.is_empty() && relay_spec.is_none() {
           shutdown_all();
           let skipped_lock =
             POOL_SKIPPED_NODES.get_or_init(|| std::sync::RwLock::new(HashMap::new()));
@@ -3297,11 +3449,6 @@ mod desktop_runtime {
             .unwrap_or("节点配置无效");
           return Err(format!("订阅节点均未通过 sing-box 校验: {first_reason}"));
         }
-        let skipped_lock =
-          POOL_SKIPPED_NODES.get_or_init(|| std::sync::RwLock::new(HashMap::new()));
-        if let Ok(mut w) = skipped_lock.write() {
-          *w = next_skipped.clone();
-        }
       }
     }
     let skipped_lock = POOL_SKIPPED_NODES.get_or_init(|| std::sync::RwLock::new(HashMap::new()));
@@ -3309,16 +3456,35 @@ mod desktop_runtime {
       *w = next_skipped;
     }
 
-    let total_ports = active_items.len()
+    let need_singbox = !active_items.is_empty() || relay_spec.is_some() || !chained_specs.is_empty();
+    let total_ports = clash_items.len()
+      + usize::from(!clash_items.is_empty())
+      + active_items.len()
       + if relay_spec.is_some() { 1 } else { 0 }
       + chained_specs.len();
 
     let mut last_start_err: Option<String> = None;
-    let mut started_tuple: Option<(Vec<u16>, Option<u16>, Vec<u16>, PathBuf, Child)> = None;
+    type StartedCore = (Vec<u16>, PathBuf, Child);
+    let mut started: Option<(
+      Option<StartedCore>,
+      Option<StartedCore>,
+      Option<u16>,
+      Vec<u16>,
+    )> = None;
     for attempt in 0..3 {
       let ports = allocate_free_ports(total_ports)?;
-      let pool_ports = ports[..active_items.len()].to_vec();
-      let mut cursor = active_items.len();
+      let mut cursor = 0usize;
+      let clash_ports = ports[cursor..cursor + clash_items.len()].to_vec();
+      cursor += clash_items.len();
+      let controller_port = if clash_items.is_empty() {
+        None
+      } else {
+        let p = ports[cursor];
+        cursor += 1;
+        Some(p)
+      };
+      let pool_ports = ports[cursor..cursor + active_items.len()].to_vec();
+      cursor += active_items.len();
       let relay_port = if relay_spec.is_some() {
         let p = ports[cursor];
         cursor += 1;
@@ -3328,66 +3494,181 @@ mod desktop_runtime {
       };
       let chain_ports = ports[cursor..].to_vec();
 
-      let cfg_entries: Vec<(u16, &SubscriptionNode, bool)> = pool_ports
-        .iter()
-        .zip(active_items.iter())
-        .map(|(p, (_, n, bypass))| (*p, *n, *bypass))
-        .collect();
-      let chained_entries: Vec<(u16, &ChainedAccountSpec)> = chain_ports
-        .iter()
-        .zip(chained_specs.iter())
-        .map(|(p, s)| (*p, s))
-        .collect();
-      let cfg_json = build_singbox_config_full(
-        &cfg_entries,
-        relay_spec.as_ref(),
-        relay_port,
-        &chained_entries,
-        bypass_iface.as_deref(),
-        relay.enable_ipv6,
-      );
-      let seq = CONFIG_SEQ.fetch_add(1, Ordering::Relaxed);
-      let cfg_path = rt_dir.join(format!("sing-box-runtime-{seq}.json"));
-      let cfg_bytes =
-        serde_json::to_vec_pretty(&cfg_json).map_err(|e| format!("序列化 sing-box 配置失败: {e}"))?;
-      write_singbox_config_file(&cfg_path, &cfg_bytes)
-        .map_err(|e| format!("写入 sing-box 配置失败: {e}"))?;
-
-      let mut child = match spawn_singbox_process(&bin, &cfg_path) {
-        Ok(c) => c,
-        Err(err) => {
-          let _ = std::fs::remove_file(&cfg_path);
-          last_start_err = Some(err);
+      // --- Clash core child ---
+      let mut clash_started: Option<StartedCore> = None;
+      if let (Some(cbin), Some(ctrl)) = (&clash_bin, controller_port) {
+        let nodes: Vec<&SubscriptionNode> = clash_items.iter().map(|(_, n, _)| *n).collect();
+        let bindings: Vec<(u16, usize)> = clash_ports
+          .iter()
+          .copied()
+          .enumerate()
+          .map(|(idx, port)| (port, idx))
+          .collect();
+        let secret = local_inbound_credentials().1.clone();
+        let cfg = crate::clash_core::build_clash_config(
+          &nodes,
+          &bindings,
+          &crate::clash_core::ClashConfigOptions {
+            controller_port: ctrl,
+            secret: &secret,
+            inbound_user: &local_inbound_credentials().0,
+            inbound_pass: &local_inbound_credentials().1,
+            bypass_iface: bypass_iface.as_deref(),
+            enable_ipv6: relay.enable_ipv6,
+            allow_skip_cert_verify: allow_skip,
+          },
+        );
+        let yaml = match crate::clash_core::clash_config_yaml(&cfg) {
+          Ok(y) => y,
+          Err(err) => {
+            last_start_err = Some(err);
+            continue;
+          }
+        };
+        let seq = CONFIG_SEQ.fetch_add(1, Ordering::Relaxed);
+        let cfg_path = rt_dir.join(format!("clash-core-runtime-{seq}.yaml"));
+        if let Err(err) = write_singbox_config_file(&cfg_path, yaml.as_bytes()) {
+          last_start_err = Some(format!("写入 Clash 内核配置失败: {err}"));
           continue;
         }
-      };
-      if let Err(err) = wait_ports_ready(&ports, &mut child).await {
-        let _ = child.kill();
-        let _ = child.wait();
-        let _ = std::fs::remove_file(&cfg_path);
-        last_start_err = Some(err);
-        if attempt < 2 {
-          tokio::time::sleep(Duration::from_millis(80)).await;
+        match spawn_clash_process(cbin, &cfg_path) {
+          Ok(mut child) => {
+            let mut wait_ports = clash_ports.clone();
+            wait_ports.push(ctrl);
+            if let Err(err) = wait_ports_ready(&wait_ports, &mut child).await {
+              let _ = child.kill();
+              let _ = child.wait();
+              let _ = std::fs::remove_file(&cfg_path);
+              last_start_err = Some(err);
+              if attempt < 2 {
+                tokio::time::sleep(Duration::from_millis(80)).await;
+              }
+              continue;
+            }
+            clash_started = Some((clash_ports.clone(), cfg_path, child));
+          }
+          Err(err) => {
+            let _ = std::fs::remove_file(&cfg_path);
+            last_start_err = Some(err);
+            continue;
+          }
         }
-        continue;
       }
-      started_tuple = Some((pool_ports, relay_port, chain_ports, cfg_path, child));
+
+      // --- sing-box child ---
+      let mut singbox_started: Option<StartedCore> = None;
+      if need_singbox {
+        let cfg_entries: Vec<(u16, &SubscriptionNode, bool)> = pool_ports
+          .iter()
+          .zip(active_items.iter())
+          .map(|(p, (_, n, bypass))| (*p, *n, *bypass))
+          .collect();
+        let chained_entries: Vec<(u16, &ChainedAccountSpec)> = chain_ports
+          .iter()
+          .zip(chained_specs.iter())
+          .map(|(p, s)| (*p, s))
+          .collect();
+        let cfg_json = build_singbox_config_full(
+          &cfg_entries,
+          relay_spec.as_ref(),
+          relay_port,
+          &chained_entries,
+          bypass_iface.as_deref(),
+          relay.enable_ipv6,
+        );
+        let seq = CONFIG_SEQ.fetch_add(1, Ordering::Relaxed);
+        let cfg_path = rt_dir.join(format!("sing-box-runtime-{seq}.json"));
+        let cfg_bytes = match serde_json::to_vec_pretty(&cfg_json) {
+          Ok(b) => b,
+          Err(e) => {
+            if let Some((_, cp, mut cc)) = clash_started.take() {
+              let _ = cc.kill();
+              let _ = cc.wait();
+              let _ = std::fs::remove_file(&cp);
+            }
+            return Err(format!("序列化 sing-box 配置失败: {e}"));
+          }
+        };
+        if let Err(err) = write_singbox_config_file(&cfg_path, &cfg_bytes) {
+          if let Some((_, cp, mut cc)) = clash_started.take() {
+            let _ = cc.kill();
+            let _ = cc.wait();
+            let _ = std::fs::remove_file(&cp);
+          }
+          return Err(format!("写入 sing-box 配置失败: {err}"));
+        }
+        match spawn_singbox_process(&bin, &cfg_path) {
+          Ok(mut child) => {
+            let mut wait_ports = pool_ports.clone();
+            if let Some(rp) = relay_port {
+              wait_ports.push(rp);
+            }
+            wait_ports.extend_from_slice(&chain_ports);
+            if let Err(err) = wait_ports_ready(&wait_ports, &mut child).await {
+              let _ = child.kill();
+              let _ = child.wait();
+              let _ = std::fs::remove_file(&cfg_path);
+              if let Some((_, cp, mut cc)) = clash_started.take() {
+                let _ = cc.kill();
+                let _ = cc.wait();
+                let _ = std::fs::remove_file(&cp);
+              }
+              last_start_err = Some(err);
+              if attempt < 2 {
+                tokio::time::sleep(Duration::from_millis(80)).await;
+              }
+              continue;
+            }
+            let mut all = pool_ports.clone();
+            if let Some(rp) = relay_port {
+              all.push(rp);
+            }
+            all.extend_from_slice(&chain_ports);
+            singbox_started = Some((all, cfg_path, child));
+          }
+          Err(err) => {
+            let _ = std::fs::remove_file(&cfg_path);
+            if let Some((_, cp, mut cc)) = clash_started.take() {
+              let _ = cc.kill();
+              let _ = cc.wait();
+              let _ = std::fs::remove_file(&cp);
+            }
+            last_start_err = Some(err);
+            continue;
+          }
+        }
+      }
+
+      started = Some((clash_started, singbox_started, relay_port, chain_ports));
+      // stash pool ports in clash/singbox tuples already; keep mapping via items order
       break;
     }
 
-    let Some((pool_ports, relay_port, chain_ports, cfg_path, mut child)) = started_tuple else {
-      return Err(last_start_err.unwrap_or_else(|| "启动 sing-box 内核失败".to_string()));
+    let Some((clash_started, singbox_started, relay_port, chain_ports)) = started else {
+      return Err(last_start_err.unwrap_or_else(|| "启动代理内核失败".to_string()));
     };
-    let _ = spawn_stderr_drainer(&mut child, true);
 
     let mut next_map: HashMap<String, Vec<PoolLocalNode>> = HashMap::new();
-    for ((pid, node, _), port) in active_items.iter().zip(pool_ports.iter()) {
-      if let Ok(u) = Url::parse(&local_proxy_url(*port)) {
-        next_map.entry(pid.clone()).or_default().push(PoolLocalNode {
-          node_id: node.id.clone(),
-          name: node.name.clone(),
-          url: u,
-        });
+    if let Some((clash_ports, _, _)) = &clash_started {
+      for ((pid, node, _), port) in clash_items.iter().zip(clash_ports.iter()) {
+        if let Ok(u) = Url::parse(&local_proxy_url(*port)) {
+          next_map.entry(pid.clone()).or_default().push(PoolLocalNode {
+            node_id: node.id.clone(),
+            name: node.name.clone(),
+            url: u,
+          });
+        }
+      }
+    }
+    if let Some((all_ports, _, _)) = &singbox_started {
+      for ((pid, node, _), port) in active_items.iter().zip(all_ports.iter()) {
+        if let Ok(u) = Url::parse(&local_proxy_url(*port)) {
+          next_map.entry(pid.clone()).or_default().push(PoolLocalNode {
+            node_id: node.id.clone(),
+            name: node.name.clone(),
+            url: u,
+          });
+        }
       }
     }
 
@@ -3412,28 +3693,47 @@ mod desktop_runtime {
       *w = next_chained_map;
     }
 
-    let mut all_ports: Vec<u16> = Vec::with_capacity(
-      pool_ports.len() + usize::from(relay_port.is_some()) + chain_ports.len(),
-    );
-    all_ports.extend_from_slice(&pool_ports);
-    if let Some(rp) = relay_port {
-      all_ports.push(rp);
+    // Swap in the new children, killing the previous generation.
+    let mut prev_children: Vec<ManagedChild> = Vec::new();
+    {
+      let lock = CLASH_CHILD_STATE.get_or_init(|| Mutex::new(None));
+      if let Ok(mut guard) = lock.lock() {
+        let next = clash_started.map(|(ports, cfg_path, mut child)| {
+          let _ = spawn_stderr_drainer(&mut child, true);
+          ManagedChild {
+            config_hash: next_hash.clone(),
+            config_path: cfg_path,
+            bin_path: clash_bin.clone().unwrap_or_default(),
+            ports,
+            child,
+            core: CoreKind::Clash,
+          }
+        });
+        if let Some(old) = std::mem::replace(&mut *guard, next) {
+          prev_children.push(old);
+        }
+      }
     }
-    all_ports.extend_from_slice(&chain_ports);
-
-    let prev_child = {
-      let child_lock = CHILD_STATE.get_or_init(|| Mutex::new(None));
-      child_lock.lock().ok().and_then(|mut guard| {
-        guard.replace(ManagedChild {
-          config_hash: next_hash,
-          config_path: cfg_path,
-          bin_path: bin,
-          ports: all_ports,
-          child,
-        })
-      })
-    };
-    if let Some(mut old) = prev_child {
+    {
+      let lock = CHILD_STATE.get_or_init(|| Mutex::new(None));
+      if let Ok(mut guard) = lock.lock() {
+        let next = singbox_started.map(|(ports, cfg_path, mut child)| {
+          let _ = spawn_stderr_drainer(&mut child, true);
+          ManagedChild {
+            config_hash: next_hash.clone(),
+            config_path: cfg_path,
+            bin_path: bin.clone(),
+            ports,
+            child,
+            core: CoreKind::SingBox,
+          }
+        });
+        if let Some(old) = std::mem::replace(&mut *guard, next) {
+          prev_children.push(old);
+        }
+      }
+    }
+    for mut old in prev_children {
       let _ = old.child.kill();
       let _ = old.child.wait();
       let _ = std::fs::remove_file(&old.config_path);
@@ -3881,6 +4181,235 @@ mod desktop_runtime {
     Ok(results)
   }
 
+  /// Clash-core delay/target test batch: subscription proxies are fed to
+  /// the mihomo core verbatim (Clash Verge pattern), delay via the
+  /// external-controller API, target test via per-node SOCKS listeners.
+  async fn run_clash_test_batch(
+    app: &AppHandle,
+    bin: &PathBuf,
+    active: &[&SubscriptionNode],
+    bypass_iface: Option<&str>,
+    enable_ipv6: bool,
+    allow_skip_cert_verify: bool,
+    target_url: Option<&str>,
+  ) -> Result<Vec<(String, String, Result<(u64, String), String>)>, String> {
+    const PROBE_URLS: [&str; 3] = [
+      "http%3A%2F%2Fwww.gstatic.com%2Fgenerate_204",
+      "http%3A%2F%2Fcp.cloudflare.com%2Fgenerate_204",
+      "http%3A%2F%2Fconnectivitycheck.gstatic.com%2Fgenerate_204",
+    ];
+    let rt_dir = runtime_dir(app)?;
+    let ports = allocate_free_ports(active.len() + 1)?;
+    let controller_port = ports[0];
+    let listener_ports = &ports[1..];
+    let bindings: Vec<(u16, usize)> = listener_ports
+      .iter()
+      .copied()
+      .enumerate()
+      .map(|(idx, port)| (port, idx))
+      .collect();
+    let secret = local_inbound_credentials().1.clone();
+    let cfg = crate::clash_core::build_clash_config(
+      active,
+      &bindings,
+      &crate::clash_core::ClashConfigOptions {
+        controller_port,
+        secret: &secret,
+        inbound_user: &local_inbound_credentials().0,
+        inbound_pass: &local_inbound_credentials().1,
+        bypass_iface,
+        enable_ipv6,
+        allow_skip_cert_verify,
+      },
+    );
+    let yaml = crate::clash_core::clash_config_yaml(&cfg)?;
+    let seq = CONFIG_SEQ.fetch_add(1, Ordering::Relaxed);
+    let cfg_path = rt_dir.join(format!("clash-core-test-{seq}.yaml"));
+    write_singbox_config_file(&cfg_path, yaml.as_bytes())
+      .map_err(|e| format!("写入 Clash 内核测速配置失败: {e}"))?;
+    if let Err(err) = check_clash_config(bin, &cfg_path) {
+      let _ = std::fs::remove_file(&cfg_path);
+      return Err(format!("Clash 内核配置校验失败: {err}"));
+    }
+    let mut child = match spawn_clash_process(bin, &cfg_path) {
+      Ok(c) => c,
+      Err(err) => {
+        let _ = std::fs::remove_file(&cfg_path);
+        return Err(err);
+      }
+    };
+    if let Err(err) = wait_ports_ready(&ports, &mut child).await {
+      let _ = child.kill();
+      let _ = child.wait();
+      let _ = std::fs::remove_file(&cfg_path);
+      return Err(err);
+    }
+    let _drainer = spawn_stderr_drainer(&mut child, false);
+    let bypass_tag = if bypass_iface.is_some() {
+      "（已绕过 TUN）"
+    } else {
+      ""
+    };
+    let mut results = Vec::with_capacity(active.len());
+    if let Some(url) = target_url {
+      let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
+      let mut tasks = Vec::with_capacity(active.len());
+      for (idx, node) in active.iter().enumerate() {
+        let node_id = node.id.clone();
+        let label = format!("[{}] {}", node.protocol.to_ascii_uppercase(), node.name);
+        let port = listener_ports[idx];
+        let url_owned = url.to_string();
+        let permit_sem = std::sync::Arc::clone(&sem);
+        let suffix = bypass_tag.to_string();
+        tasks.push(tokio::spawn(async move {
+          let _permit = permit_sem.acquire_owned().await;
+          let local_proxy = local_proxy_url(port);
+          let outcome = crate::platform::test_proxy_node_for_target(&local_proxy, Some(&url_owned))
+            .await
+            .and_then(|res| {
+              if res.ok {
+                Ok((res.latency_ms, format!("{} · Clash 内核{}", res.message, suffix)))
+              } else {
+                Err(res.message)
+              }
+            });
+          (node_id, label, outcome)
+        }));
+      }
+      for task in tasks {
+        if let Ok(item) = task.await {
+          results.push(item);
+        }
+      }
+    } else {
+      let client = crate::platform::new_reqwest_client_builder_with_alpn(true)
+        .http1_only()
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(9))
+        .build()
+        .map_err(|e| format!("初始化测速客户端失败: {e}"))?;
+      let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
+      let mut tasks = Vec::with_capacity(active.len());
+      for (idx, node) in active.iter().enumerate() {
+        let node_id = node.id.clone();
+        let label = format!("[{}] {}", node.protocol.to_ascii_uppercase(), node.name);
+        let cli = client.clone();
+        let permit_sem = std::sync::Arc::clone(&sem);
+        let suffix = bypass_tag.to_string();
+        let secret = secret.clone();
+        tasks.push(tokio::spawn(async move {
+          let _permit = permit_sem.acquire_owned().await;
+          let mut final_res: Result<(u64, String), String> = Err("节点连接超时".to_string());
+          for probe_encoded in PROBE_URLS {
+            let api_url =
+              crate::clash_core::delay_api_url(controller_port, idx, probe_encoded);
+            match cli.get(&api_url).bearer_auth(&secret).send().await {
+              Ok(resp) => {
+                let status = resp.status();
+                let body: Value = resp.json().await.unwrap_or(Value::Null);
+                if status.is_success() {
+                  if let Some(delay) =
+                    body.get("delay").and_then(|v| v.as_u64()).filter(|d| *d > 0)
+                  {
+                    final_res =
+                      Ok((delay, format!("节点连通 · Clash 内核 · 延迟 {delay}ms{suffix}")));
+                    break;
+                  }
+                  final_res = Err("测速未返回有效延迟".to_string());
+                } else {
+                  let msg = body.get("message").and_then(|v| v.as_str()).unwrap_or("");
+                  final_res = if status.as_u16() == 504 || msg.eq_ignore_ascii_case("Timeout") {
+                    Err("节点连接超时".to_string())
+                  } else if !msg.is_empty() {
+                    Err(format!("节点不可用: {msg}"))
+                  } else {
+                    Err(format!("节点不可用 (HTTP {})", status.as_u16()))
+                  };
+                }
+              }
+              Err(err) => {
+                final_res = if err.is_timeout() {
+                  Err("本地测速响应超时".to_string())
+                } else if err.is_connect() {
+                  Err("本地测速进程连接失败".to_string())
+                } else {
+                  Err(format!("测速请求失败: {}", err.without_url()))
+                };
+                if err.is_connect() {
+                  break;
+                }
+              }
+            }
+          }
+          (node_id, label, final_res)
+        }));
+      }
+      for task in tasks {
+        if let Ok(item) = task.await {
+          results.push(item);
+        }
+      }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = std::fs::remove_file(&cfg_path);
+    Ok(results)
+  }
+
+  /// Mixed-core test batch: Clash-origin nodes go to the Clash core
+  /// (verbatim proxies, Clash Verge pattern) when its binary is bundled;
+  /// everything else, and any Clash batch failure, falls back to sing-box.
+  async fn run_mixed_test_batch(
+    app: &AppHandle,
+    active: &[&SubscriptionNode],
+    bypass_iface: Option<&str>,
+    enable_ipv6: bool,
+    allow_skip_cert_verify: bool,
+    target_url: Option<&str>,
+  ) -> Result<Vec<(String, String, Result<(u64, String), String>)>, String> {
+    let clash_bin = crate::clash_core::resolve_clash_core_binary();
+    let (clash_nodes, mut singbox_nodes): (Vec<&SubscriptionNode>, Vec<&SubscriptionNode>) =
+      match &clash_bin {
+        Some(_) => active
+          .iter()
+          .copied()
+          .partition(|n| n.clash_proxy.is_some()),
+        None => (Vec::new(), active.to_vec()),
+      };
+    let mut results = Vec::new();
+    if let (Some(bin), false) = (&clash_bin, clash_nodes.is_empty()) {
+      match run_clash_test_batch(
+        app,
+        bin,
+        &clash_nodes,
+        bypass_iface,
+        enable_ipv6,
+        allow_skip_cert_verify,
+        target_url,
+      )
+      .await
+      {
+        Ok(mut clash_results) => results.append(&mut clash_results),
+        Err(err) => {
+          eprintln!("[clash-core] test batch failed, falling back to sing-box: {err}");
+          singbox_nodes.extend(clash_nodes.iter().copied());
+        }
+      }
+    }
+    if !singbox_nodes.is_empty() {
+      let bin = resolve_singbox_binary()?;
+      let mut singbox_results = if let Some(url) = target_url {
+        run_singbox_target_test_batch(app, &bin, &singbox_nodes, bypass_iface, enable_ipv6, url)
+          .await?
+      } else {
+        run_singbox_test_batch(app, &bin, &singbox_nodes, bypass_iface, enable_ipv6).await?
+      };
+      results.append(&mut singbox_results);
+    }
+    Ok(results)
+  }
+
   pub async fn test_subscription_nodes_temp(
     app: &AppHandle,
     nodes: &[SubscriptionNode],
@@ -3898,19 +4427,21 @@ mod desktop_runtime {
       return Ok(Vec::new());
     }
 
-    let bin = resolve_singbox_binary()?;
     let bypass_iface = if bypass_tun {
       detect_physical_bypass_interface()
     } else {
       None
     };
     let clean_target = target_url.map(str::trim).filter(|s| !s.is_empty());
-    let mut results = if let Some(url) = clean_target {
-      run_singbox_target_test_batch(app, &bin, &active, bypass_iface.as_deref(), enable_ipv6, url)
-        .await?
-    } else {
-      run_singbox_test_batch(app, &bin, &active, bypass_iface.as_deref(), enable_ipv6).await?
-    };
+    let mut results = run_mixed_test_batch(
+      app,
+      &active,
+      bypass_iface.as_deref(),
+      enable_ipv6,
+      allow_skip_cert_verify,
+      clean_target,
+    )
+    .await?;
     if bypass_iface.is_some() {
       let failed_ids: HashSet<String> = results
         .iter()
@@ -3923,11 +4454,15 @@ mod desktop_runtime {
           .copied()
           .filter(|n| failed_ids.contains(&n.id))
           .collect();
-        let fallback_res = if let Some(url) = clean_target {
-          run_singbox_target_test_batch(app, &bin, &retry_nodes, None, enable_ipv6, url).await
-        } else {
-          run_singbox_test_batch(app, &bin, &retry_nodes, None, enable_ipv6).await
-        };
+        let fallback_res = run_mixed_test_batch(
+          app,
+          &retry_nodes,
+          None,
+          enable_ipv6,
+          allow_skip_cert_verify,
+          clean_target,
+        )
+        .await;
         if let Ok(fallback_results) = fallback_res {
           let fallback_ok: HashMap<String, (String, (u64, String))> = fallback_results
             .into_iter()
@@ -4057,8 +4592,8 @@ mod tests {
     let ob = &nodes[0].outbound;
     assert_eq!(ob["tls"]["server_name"], json!("cdn.example.com"));
     assert_eq!(ob["transport"]["path"], json!("/ws"));
-    assert_eq!(ob["transport"]["max_early_data"], json!(2048));
-    assert_eq!(ob["transport"]["early_data_header_name"], json!("Sec-WebSocket-Protocol"));
+    assert!(ob["transport"].get("max_early_data").is_none());
+    assert!(ob["transport"].get("early_data_header_name").is_none());
     assert!(ob.get("flow").is_none());
     assert_eq!(ob["packet_encoding"], json!("xudp"));
     assert_eq!(ob["tls"]["utls"]["fingerprint"], json!("chrome"));
@@ -4080,7 +4615,11 @@ mod tests {
     assert_eq!(ob["tls"]["server_name"], json!("ws.example.com"));
     assert_eq!(ob["packet_encoding"], json!("xudp"));
     assert_eq!(ob["tls"]["alpn"], json!(["h2", "http/1.1"]));
-    assert_eq!(ob["transport"]["max_early_data"], json!(1024));
+    assert!(ob["transport"].get("max_early_data").is_none());
+    assert_eq!(ob["transport"]["path"], json!("/p"));
+    // raw Clash object preserved verbatim for the Clash core path
+    let raw = nodes[0].clash_proxy.as_ref().expect("clash_proxy preserved");
+    assert_eq!(raw["ws-opts"]["path"], json!("/p?ed=1024"));
   }
 
   #[test]
@@ -4434,6 +4973,7 @@ default            192.168.1.1        UGScIg                en0
         server: format!("1.2.3.{}", i + 1),
         port: 443,
         outbound: json!({"type":"anytls","server":"1.2.3.4","server_port":443,"password":"p"}),
+        clash_proxy: None,
         enabled: true,
       })
       .collect();

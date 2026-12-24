@@ -13628,7 +13628,7 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
                                         (n) => `
                                       <label class="pool-sub-item ${n.enabled ? "checked" : ""}">
                                         <input type="checkbox" data-sub-node-id="${escapeHtml(n.id)}" ${n.enabled ? "checked" : ""} ${busyPool ? "disabled" : ""} />
-                                        <span class="pool-proto-tag">${escapeHtml(n.protocol.toUpperCase())}</span>
+                                        <span class="pool-proto-tag">${escapeHtml(n.protocol.toUpperCase())}</span>${n.clashProxy ? `<span class="pool-proto-tag" title="${tHtml("Clash 内核原生运行")}">CLASH</span>` : ""}
                                         <span class="pool-sub-name" title="${escapeHtml(`${n.server}:${n.port}`)}">${escapeHtml(n.name)}</span>
                                         ${renderSubLatency(n)}
                                         ${(() => { const r = ppModal.subTestMap?.[n.id]; return r && !r.ok ? `<span class="pool-sub-error-reason" style="flex-basis:100%;font-size:11px;color:#f87171;word-break:break-all">${escapeHtml(r.message)}</span>` : ""; })()}

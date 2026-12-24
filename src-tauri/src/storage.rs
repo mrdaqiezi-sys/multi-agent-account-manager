@@ -934,6 +934,12 @@ pub struct SubscriptionNode {
   pub server: String,
   pub port: u16,
   pub outbound: serde_json::Value,
+  /// Original Clash/mihomo proxy object, preserved verbatim (no lossy
+  /// translation) so the bundled Clash core can consume it natively,
+  /// the same way Clash Verge hands profile YAML to its core.
+  /// None for URI/sing-box-origin nodes.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub clash_proxy: Option<serde_json::Value>,
   #[serde(default = "default_sub_node_enabled")]
   pub enabled: bool,
 }
