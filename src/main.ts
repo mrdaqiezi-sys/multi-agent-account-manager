@@ -6539,7 +6539,6 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
           <button class="lg-topbar-chip ${desktopTab === "notes" ? "active" : ""}" data-desktop-tab="notes" type="button">${tHtml("笔记本")}</button>
           <button id="open-dispatch-btn" class="lg-topbar-chip ${modal.kind === "dispatch" ? "active" : ""}" type="button" title="${tHtml("AI 调度台：席位 / 任务 / 进度")}">${tHtml("调度台")}</button>
           <button id="open-ai-monitor-btn" class="lg-topbar-chip ${modal.kind === "ai-monitor" ? "active" : ""}" type="button" title="${tHtml("AI 状态监测仪：三人上下文负担与回答质量风险")}">${tHtml("状态监测")}</button>
-          <button id="open-server-control-btn" class="lg-topbar-chip ${modal.kind === "server-control" ? "active" : ""}" type="button" title="${tHtml("服务器控制面板（需登录 Mr.Y Labs 账号）")}">${tHtml("服务器")}</button>
           ${extTabsHtml}
           ${renderSponsorsTopbarChip()}
           ${renderWelfareTopbarChip()}
@@ -15882,14 +15881,6 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
             </span>
             <span class="me-cell-arrow">›</span>
           </button>
-          <button class="me-cell" data-open-server-control type="button">
-            <span class="me-cell-icon">${ICON_COMPUTER_CONTROL}</span>
-            <span class="me-cell-main">
-              <span class="me-cell-label">${tHtml("服务器控制面板")}</span>
-              <span class="me-cell-sub">${tHtml(loadMrySession() ? "状态 / 日志 / 文件 / 启停，与电脑端同步" : "需先登录 Mr.Y Labs 本机账号")}</span>
-            </span>
-            <span class="me-cell-arrow">›</span>
-          </button>
           <button id="open-custom-provider-btn" class="me-cell" type="button">
             <span class="me-cell-icon">${ICON_PLUS}</span>
             <span class="me-cell-main">
@@ -19482,9 +19473,9 @@ function render(): void {
               <span class="mobile-nav-icon">${ICON_DASHBOARD}</span>
               <span class="mobile-nav-label">${tHtml("调度台")}</span>
             </button>
-            <button class="mobile-nav-item ${modal.kind === "server-control" ? "active" : ""}" data-open-server-control type="button">
-              <span class="mobile-nav-icon">${ICON_COMPUTER_CONTROL}</span>
-              <span class="mobile-nav-label">${tHtml("服务器")}</span>
+            <button class="mobile-nav-item ${modal.kind === "ai-monitor" ? "active" : ""}" data-open-ai-monitor type="button">
+              <span class="mobile-nav-icon">${ICON_DASHBOARD}</span>
+              <span class="mobile-nav-label">${tHtml("状态监测")}</span>
             </button>
             <button class="mobile-nav-item ${mobileTab === "contacts" ? "active" : ""}" data-mobile-tab="contacts" type="button">
               <span class="mobile-nav-icon">${ICON_CONTACTS}</span>
