@@ -93,6 +93,7 @@ if (typeof window !== "undefined") {
 import "./styles.css";
 import { csvToHtml, extractDocText, isExtractableDoc, markdownToHtml, renderDocHtml } from "./doc_preview";
 import { bindDispatchBackendPanel, loadDispatchBoard, renderDispatchBackendPanel } from "./dispatch_panel";
+import { bindAiMonitorPanel, renderAiMonitorPanel } from "./ai_monitor";
 import {
   deleteMryAccount, hasServerTokenEncrypted, loadMryAccount, loadMrySession, loadMrySyncState,
   loadServerTokenEncrypted, loginMryAccount, logoutMryAccount, recordMrySync, registerMryAccount,
@@ -893,6 +894,10 @@ type ModalMode =
       // Fullscreen dispatch board; state lives in dispatch_panel.ts,
       // data comes only from the Rust backend (dispatch_get_board).
       kind: "dispatch";
+    }
+  | {
+      // AI 状态监测仪：三人状态/降智风险，数据靠口令上报填入（ai_monitor.ts）。
+      kind: "ai-monitor";
     }
   | {
       // Server control panel: visible/controllable only with an active
@@ -6533,6 +6538,7 @@ function renderDesktopTopCapsuleBar(state: ManagerSnapshot): string {
           <button class="lg-topbar-chip ${desktopTab === "pools" ? "active" : ""}" data-desktop-tab="pools" type="button">${tHtml("Clash")}</button>
           <button class="lg-topbar-chip ${desktopTab === "notes" ? "active" : ""}" data-desktop-tab="notes" type="button">${tHtml("笔记本")}</button>
           <button id="open-dispatch-btn" class="lg-topbar-chip ${modal.kind === "dispatch" ? "active" : ""}" type="button" title="${tHtml("AI 调度台：席位 / 任务 / 进度")}">${tHtml("调度台")}</button>
+          <button id="open-ai-monitor-btn" class="lg-topbar-chip ${modal.kind === "ai-monitor" ? "active" : ""}" type="button" title="${tHtml("AI 状态监测仪：三人上下文负担与回答质量风险")}">${tHtml("状态监测")}</button>
           <button id="open-server-control-btn" class="lg-topbar-chip ${modal.kind === "server-control" ? "active" : ""}" type="button" title="${tHtml("服务器控制面板（需登录 Mr.Y Labs 账号）")}">${tHtml("服务器")}</button>
           ${extTabsHtml}
           ${renderSponsorsTopbarChip()}
@@ -14530,6 +14536,15 @@ function renderModal(state: ManagerSnapshot, provider: ProviderInfo): string {
       </div>`;
   }
 
+  if (modal.kind === "ai-monitor") {
+    return `
+      <div class="${modalOverlayClass()} dp-overlay" role="dialog" aria-modal="true">
+        <div class="modal-card dispatch-card dispatch-full">
+          ${renderAiMonitorPanel()}
+        </div>
+      </div>`;
+  }
+
   if (modal.kind === "server-control") {
     const m = modal;
     const session = loadMrySession();
@@ -15856,6 +15871,14 @@ function renderMobileMeTab(state: ManagerSnapshot): string {
             <span class="me-cell-main">
               <span class="me-cell-label">${tHtml("AI 调度台")}</span>
               <span class="me-cell-sub">${tHtml("席位 / 任务 / 进度 / 审批 / 日报，与电脑端同步")}</span>
+            </span>
+            <span class="me-cell-arrow">›</span>
+          </button>
+          <button class="me-cell" data-open-ai-monitor type="button">
+            <span class="me-cell-icon">${ICON_DASHBOARD}</span>
+            <span class="me-cell-main">
+              <span class="me-cell-label">${tHtml("AI 状态监测仪")}</span>
+              <span class="me-cell-sub">${tHtml("三人上下文负担与回答质量风险，与电脑端同步")}</span>
             </span>
             <span class="me-cell-arrow">›</span>
           </button>
@@ -23942,6 +23965,14 @@ function bindEvents(state: ManagerSnapshot, provider: ProviderInfo): void {
 
   if (modal.kind === "dispatch") {
     bindDispatchBackendPanel(() => render());
+  }
+
+  document.querySelectorAll("#open-ai-monitor-btn, [data-open-ai-monitor]").forEach((el) => el.addEventListener("click", () => {
+    if (modal.kind === "none") { void setModal({ kind: "ai-monitor" }); }
+  }));
+
+  if (modal.kind === "ai-monitor") {
+    bindAiMonitorPanel(() => render());
   }
 
 
