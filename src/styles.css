@@ -18077,3 +18077,17 @@ html,body,#app{background:var(--app-bg-solid)}
   .chat-open-error-actions { flex-direction: column; }
   .chat-open-error-actions .btn { width: 100%; min-height: 46px; font-size: 15px; }
 }
+
+/* 3D调度台高度修复（三端）：.modal-card 是固定高度纵向 flex，
+   .dp-3d 带 overflow:hidden 时 flex 自动最小高度为 0，会被其余区块压扁到只剩标题条。
+   调度台各区块一律不收缩，靠容器滚动；3D 场景给明确最小高度保证大楼完整可见。 */
+.dispatch-full>*{flex:0 0 auto}
+.dp-3d{flex:0 0 auto;min-height:520px}
+.dp-scene{min-height:452px;box-sizing:border-box;display:flex;align-items:center}
+.dp-building{flex:1 1 auto;min-width:0}
+.dp-floor{min-height:104px;box-sizing:border-box}
+@media (max-width:640px){
+  .dp-3d{min-height:472px}
+  .dp-scene{min-height:404px;padding:18px 24px 22px 4px}
+  .dp-floor{min-height:96px}
+}
